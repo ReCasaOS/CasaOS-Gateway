@@ -326,3 +326,53 @@ func TestShareScanCountsOnlyTheAppsAnswers(t *testing.T) {
 	_, banned = management.Guard.Banned("127.0.0.1")
 	assert.Assert(t, banned)
 }
+
+// The config lists every shared host: once the core has pushed one, the share listener serves those hosts and
+// no other host of the table. A core that pushes no config keeps every host of the table served.
+func TestShareListenerServesOnlyTheHostsOfTheConfig(t *testing.T) {
+	const otherHost = "photos.mybox.box.example.org" // in the host table, not in the config
+	served := &seen{}
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served.add(r.Host + r.URL.Path) }))
+	t.Cleanup(app.Close)
+	runtime, data := t.TempDir(), t.TempDir()
+	// start is a Gateway on the runtime directory: its share listener, its host table and its guard.
+	start := func() (string, *service.Management) {
+		state := service.NewState()
+		assert.NilError(t, state.SetRuntimePath(runtime))
+		management := service.NewManagementService(state)
+		var err error
+		management.Guard, err = guard.New(runtime, data, "", time.Now)
+		assert.NilError(t, err)
+		share := httptest.NewServer(NewGatewayRoute(management).GetShareRoute())
+		t.Cleanup(share.Close)
+		return share.URL, management
+	}
+	share, management := start()
+	assert.NilError(t, management.SetHost(service.HostRoute{Host: appHost, Target: app.URL}))
+	assert.NilError(t, management.SetHost(service.HostRoute{Host: otherHost, Target: app.URL}))
+
+	// no config yet: unchanged
+	code, _ := get(t, share, otherHost, "/a")
+	assert.Equal(t, code, http.StatusOK)
+
+	pol := guard.Policy{WAF: "off", Countries: guard.Countries{Mode: "none"}, RatePerMin: 600, Ban: guard.BanRules{
+		WAFHits: 10, WAFWindowS: 600, Scan404: 100, ScanWindowS: 60, RateStrikes: 3, RateWindowS: 600, CodeFails: 5, CodeWindowS: 600}}
+	assert.NilError(t, management.Guard.SetConfig(guard.Config{Apps: map[string]guard.AppConfig{
+		appHost: {App: "jellyfin", Access: "open", Policy: pol},
+	}}))
+
+	code, _ = get(t, share, appHost, "/b")
+	assert.Equal(t, code, http.StatusOK)
+	for _, host := range []string{otherHost, "Photos.MyBox.box.example.org:443"} {
+		code, _ = get(t, share, host, "/c")
+		assert.Equal(t, code, http.StatusNotFound)
+	}
+
+	// the Gateway restarts: the table and the config are read again from the runtime directory
+	share, _ = start()
+	code, _ = get(t, share, appHost, "/d")
+	assert.Equal(t, code, http.StatusOK)
+	code, _ = get(t, share, otherHost, "/e")
+	assert.Equal(t, code, http.StatusNotFound)
+	assert.DeepEqual(t, served.list(), []string{otherHost + "/a", appHost + "/b", appHost + "/d"})
+}

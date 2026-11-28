@@ -81,7 +81,7 @@ func (g *GatewayRoute) serveHost(w http.ResponseWriter, r *http.Request) bool {
 // when there is one, filters every request first.
 func (g *GatewayRoute) GetShareRoute() http.Handler {
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !g.serveHost(w, r) {
+		if !g.sharedHost(r.Host) || !g.serveHost(w, r) {
 			guard.NotFromApp(w)
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -90,6 +90,18 @@ func (g *GatewayRoute) GetShareRoute() http.Handler {
 		h = g.management.Guard.Handler(h)
 	}
 	return h
+}
+
+// sharedHost reports a host the share listener may serve. The config lists every shared host: once
+// the core has pushed one, a host of the table it does not list is not served. Before that (a core
+// that pushes no config), every host of the table is.
+func (g *GatewayRoute) sharedHost(host string) bool {
+	gd := g.management.Guard
+	if gd == nil || !gd.Configured() {
+		return true
+	}
+	_, listed := gd.Config().Apps[guard.NormalizeHost(host)]
+	return listed
 }
 
 // codeHost reports a host whose guard config wants an access code: it is served only on the share
