@@ -52,6 +52,7 @@ var allowTable = []rule{
 	{"GET", "/v1/users/current", base},
 	{"PUT", "/v1/users/current", base},
 	{"PUT", "/v1/users/current/password", base},
+	{"POST", "/v1/users/current/sessions/end", base}, // signs this account out everywhere else; asks its password
 	{"POST", "/v1/users/2fa/setup", base},
 	{"POST", "/v1/users/2fa/enable", base},
 	{"POST", "/v1/users/2fa/disable", base},

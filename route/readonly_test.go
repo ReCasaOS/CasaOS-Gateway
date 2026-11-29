@@ -207,6 +207,7 @@ var userTable = []struct {
 	{"POST", "/v1/users/2fa/disable", 200},
 	{"PUT", "/v1/users/current", 200},
 	{"PUT", "/v1/users/current/password", 200},
+	{"POST", "/v1/users/current/sessions/end", 200},
 	{"GET", "/v1/users/current/custom/layout", 200},
 	{"POST", "/v1/users/current/custom/layout", 200},
 	{"DELETE", "/v1/users/current/custom/layout", 200},

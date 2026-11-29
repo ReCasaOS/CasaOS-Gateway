@@ -196,6 +196,7 @@ DELETE /v1/users/current/image
 POST /v1/users/current/image/:key
 PUT /v1/users/current/image/:key
 PUT /v1/users/current/password
+POST /v1/users/current/sessions/end
 GET /v1/users/image
 POST /v1/users/internal/access-token
 POST /v1/users/login
