@@ -91,6 +91,7 @@ var allowTable = []rule{
 	{"GET", "/v1/disks/raid", module("storage")},         // the RAID arrays, as the kernel shows them
 	{"GET", "/v1/disks/snapraid", module("storage")},     // SnapRAID: set up or not, its last runs
 	{"GET", "/v1/disks/zfs", module("storage")},          // the ZFS pools and datasets
+	{"GET", "/v1/disks/lvm", module("storage")},          // the logical volumes and the room their groups have left
 	{"GET", "/v1/storage", module("storage")},            // the storages and their volumes
 	{"GET", "/v2/virt_management/host", module("vm")},    // libvirt there or not, CPUs, memory, network (no secret)
 	{"GET", "/v2/virt_management/vms", module("vm")},     // the VMs and their state

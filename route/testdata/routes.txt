@@ -21,6 +21,8 @@ GET /v1/container/networks
 GET /v1/container/usage
 DELETE /v1/disks
 GET /v1/disks
+GET /v1/disks/lvm
+POST /v1/disks/lvm/extend
 GET /v1/disks/raid
 POST /v1/disks/raid
 DELETE /v1/disks/raid/:name

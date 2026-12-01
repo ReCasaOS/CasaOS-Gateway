@@ -82,6 +82,7 @@ GET /v1/disks module:storage
 GET /v1/disks/raid module:storage
 GET /v1/disks/snapraid module:storage
 GET /v1/disks/zfs module:storage
+GET /v1/disks/lvm module:storage
 GET /v1/storage module:storage
 
 # vm (VirtualMachines/entry.js probe and tiles, VmTile.vue, VmPage.vue list, StatsPage.vue virt column)
