@@ -9,6 +9,8 @@
 GET /v1/users/status public
 POST /v1/users/login public
 POST /v1/users/2fa/verify public
+POST /v1/users/passkeys/login/begin public
+POST /v1/users/passkeys/login/finish public
 POST /v1/users/refresh public
 POST /v1/users/register public
 GET /v1/users/image public
@@ -21,6 +23,11 @@ POST /v1/users/current/sessions/end base
 POST /v1/users/2fa/setup base
 POST /v1/users/2fa/enable base
 POST /v1/users/2fa/disable base
+GET /v1/users/current/passkeys base
+POST /v1/users/current/passkeys/register/begin base
+POST /v1/users/current/passkeys/register/finish base
+PUT /v1/users/current/passkeys/1 base
+DELETE /v1/users/current/passkeys/1 base
 GET /v1/users/avatar base
 PUT /v1/users/avatar base
 POST /v1/users/current/image/wallpaper base
