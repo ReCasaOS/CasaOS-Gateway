@@ -39,6 +39,8 @@ var allowTable = []rule{
 	{"GET", "/v1/users/status", public},                  // the login page: initialised or not, which login page
 	{"POST", "/v1/users/login", public},                  // signing in
 	{"POST", "/v1/users/2fa/verify", public},             // the second step of signing in
+	{"POST", "/v1/users/passkeys/login/begin", public},   // signing in with a passkey, before there is a session
+	{"POST", "/v1/users/passkeys/login/finish", public},  // signing in with a passkey, before there is a session
 	{"POST", "/v1/users/refresh", public},                // a new access token for a refresh token, sent with the expired one
 	{"POST", "/v1/users/register", public},               // the first account, with the key of the first start
 	{"GET", "/v1/users/image", public},                   // the login page's avatar and wallpaper, from the account folders
@@ -56,6 +58,11 @@ var allowTable = []rule{
 	{"POST", "/v1/users/2fa/setup", base},
 	{"POST", "/v1/users/2fa/enable", base},
 	{"POST", "/v1/users/2fa/disable", base},
+	{"GET", "/v1/users/current/passkeys", base}, // its passkeys: list, add (register begin/finish), rename, remove
+	{"POST", "/v1/users/current/passkeys/register/begin", base},
+	{"POST", "/v1/users/current/passkeys/register/finish", base},
+	{"PUT", "/v1/users/current/passkeys/*", base},
+	{"DELETE", "/v1/users/current/passkeys/*", base},
 	{"GET", "/v1/users/current/custom/*", base}, // its preferences: dashboard, wallpaper, widgets, favourites
 	{"POST", "/v1/users/current/custom/*", base},
 	{"DELETE", "/v1/users/current/custom/*", base},
