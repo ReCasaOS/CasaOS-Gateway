@@ -41,6 +41,7 @@ var allowTable = []rule{
 	{"POST", "/v1/users/2fa/verify", public},             // the second step of signing in
 	{"POST", "/v1/users/passkeys/login/begin", public},   // signing in with a passkey, before there is a session
 	{"POST", "/v1/users/passkeys/login/finish", public},  // signing in with a passkey, before there is a session
+	{"POST", "/v1/users/recovery/login", public},         // signing in with a recovery code, for an account with no password
 	{"POST", "/v1/users/refresh", public},                // a new access token for a refresh token, sent with the expired one
 	{"POST", "/v1/users/register", public},               // the first account, with the key of the first start
 	{"GET", "/v1/users/image", public},                   // the login page's avatar and wallpaper, from the account folders
@@ -64,6 +65,11 @@ var allowTable = []rule{
 	{"POST", "/v1/users/current/passkeys/register/finish", base},
 	{"PUT", "/v1/users/current/passkeys/*", base},
 	{"DELETE", "/v1/users/current/passkeys/*", base},
+	{"POST", "/v1/users/current/passkeys/confirm/begin", base},  // proving it is the account's owner, instead of the password
+	{"POST", "/v1/users/current/passkeys/confirm/finish", base}, // proving it is the account's owner, instead of the password
+	{"POST", "/v1/users/current/passwordless", base},
+	{"POST", "/v1/users/current/recovery-codes", base},
+	{"POST", "/v1/users/current/recovery-codes/confirm", base},
 	{"GET", "/v1/users/current/custom/*", base}, // its preferences: dashboard, wallpaper, widgets, favourites
 	{"POST", "/v1/users/current/custom/*", base},
 	{"DELETE", "/v1/users/current/custom/*", base},
