@@ -196,14 +196,14 @@ DELETE /v1/users/current/image
 POST /v1/users/current/image/:key
 PUT /v1/users/current/image/:key
 GET /v1/users/current/passkeys
-POST /v1/users/current/passkeys/confirm/begin
-POST /v1/users/current/passkeys/confirm/finish
 DELETE /v1/users/current/passkeys/:id
 PUT /v1/users/current/passkeys/:id
+POST /v1/users/current/passkeys/confirm/begin
+POST /v1/users/current/passkeys/confirm/finish
 POST /v1/users/current/passkeys/register/begin
 POST /v1/users/current/passkeys/register/finish
-POST /v1/users/current/passwordless
 PUT /v1/users/current/password
+POST /v1/users/current/passwordless
 POST /v1/users/current/recovery-codes
 POST /v1/users/current/recovery-codes/confirm
 POST /v1/users/current/sessions/end
