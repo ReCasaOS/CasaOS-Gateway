@@ -131,6 +131,16 @@ func TestMCPServerIsPublic(t *testing.T) {
 	assert.Equal(t, len(env.hits.list()), before+2) // both reached the module
 }
 
+// The dashboards' summary checks the module's own token, so no session token is asked.
+func TestMCPSummaryIsPublic(t *testing.T) {
+	env := newReadOnlyEnv(t)
+	before := len(env.hits.list())
+	assert.Equal(t, env.call(t, "GET", "/v2/mcp/summary", nil), 200)
+	assert.Equal(t, env.call(t, "GET", "/v2/mcp/summary", map[string]string{"Authorization": env.token(t, userID)}), 200)
+	assert.Equal(t, env.call(t, "POST", "/v2/mcp/summary", nil), 401) // only GET is open
+	assert.Equal(t, len(env.hits.list()), before+2)
+}
+
 func TestMCPTokensStayClosed(t *testing.T) {
 	env := newReadOnlyEnv(t)
 	before := len(env.hits.list())
