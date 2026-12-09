@@ -59,6 +59,8 @@ POST /v1/users/current/custom/shortcut base
 DELETE /v1/users/current/custom/link base
 GET /v1/users/current/custom/vm_order base
 POST /v1/users/current/custom/vm_order base
+GET /v1/users/current/custom/app_launch base
+POST /v1/users/current/custom/app_launch base
 
 # the apps (Apps/AppSection.vue, Apps/ContainerDetailPanel.vue, settings/AppLaunchModal.vue)
 GET /v2/app_management/web/appgrid base
