@@ -308,6 +308,13 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 		v1GatewayGroup.GET("/httpsredirect", m.getHTTPSRedirect, m.ownerOnly)
 		v1GatewayGroup.PUT("/httpsredirect", m.putHTTPSRedirect, m.ownerOnly)
 
+		// The owner's domains (CasaOS#294), pushed by the core, which keeps them and gets their certificates.
+		// Not proxied from the public port: the dashboard asks the core.
+		v1GatewayGroup.PUT("/domains", m.putDomains, m.ownerOnly, echo_middleware.BodyLimit("256K"))
+		v1GatewayGroup.PUT("/domains/:host/challenges/:token", m.putChallenge, m.ownerOnly)
+		v1GatewayGroup.DELETE("/domains/:host/challenges/:token", m.deleteChallenge, m.ownerOnly)
+		v1GatewayGroup.PUT("/domains/:host/certificate", m.putDomainCertificate, m.ownerOnly, echo_middleware.BodyLimit("160K"))
+
 		v1GatewayGroup.PUT("/port",
 			func(ctx echo.Context) error {
 				var request *model.ChangePortRequest

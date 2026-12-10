@@ -206,6 +206,9 @@ func main() {
 		fx.Provide(func(state *service.State) (*service.Management, error) {
 			m := service.NewManagementService(state)
 			m.TLSDir, m.TLSFromConfig = _tlsDir, _gatewayTLS.Enabled()
+			if err := m.LoadDomains(_dataPath); err != nil { // the core pushes them again within a minute of its start
+				logger.Error("Failed to load the domains", zap.Error(err))
+			}
 
 			var err error
 			m.Guard, err = guard.New(state.GetRuntimePath(), _dataPath, _geoPath, time.Now)
@@ -323,7 +326,9 @@ func run(
 					def, err = common.SelfSigned(_tlsDir)
 				}
 				if err == nil {
-					_picker, err = common.NewCertPicker(def, _tlsDir)
+					if _picker, err = common.NewCertPicker(def, _tlsDir); err == nil {
+						_picker.Domain = management.DomainCertFile // before any listener serves
+					}
 				}
 				if err != nil {
 					logger.Warn("No certificate picker: TLS ports serve their own pair, shared apps are not served", zap.Error(err))

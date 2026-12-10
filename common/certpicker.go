@@ -15,8 +15,9 @@ const ShareCertFile, ShareKeyFile = "share.crt", "share.key"
 
 // CertPicker serves the share certificate when the client asks for a name it
 // covers, and the gateway's usual certificate otherwise. On the HTTPS port
-// (HTTPSConfig), the certificate the owner imported (ImportedPath) comes in
-// between, for the names it covers.
+// (HTTPSConfig), the certificate of one of the owner's domains (Domain), then
+// the certificate the owner imported (ImportedPath) come in between, for the
+// names they cover.
 //
 // The share certificate is obtained by the core (ACME DNS-01 through the relay)
 // and dropped here; the gateway only serves it. It is re-read when the file's
@@ -25,10 +26,15 @@ const ShareCertFile, ShareKeyFile = "share.crt", "share.key"
 // The default pair and the imported one are followed the same way, so an
 // administrator's renewal or import is served without a restart.
 type CertPicker struct {
+	// Domain is the file of the certificate of name when it is one of the owner's domains, else "".
+	// Set before serving; nil serves no domain.
+	Domain func(name string) string
+
 	mu       sync.Mutex
 	def      watchedPair
 	share    watchedPair
-	imported watchedPair // chain and key in one file
+	imported watchedPair             // chain and key in one file
+	domains  map[string]*watchedPair // by file, made as names are asked for
 }
 
 // watchedPair is a certificate pair on disk, re-read when the certificate's
@@ -97,6 +103,7 @@ func NewCertPicker(def TLSConfig, dir string) (*CertPicker, error) {
 		def:      watchedPair{certPath: def.CertFile, keyPath: def.KeyFile, sticky: true},
 		share:    watchedPair{certPath: filepath.Join(dir, ShareCertFile), keyPath: filepath.Join(dir, ShareKeyFile)},
 		imported: watchedPair{certPath: ImportedPath(dir), keyPath: ImportedPath(dir)},
+		domains:  map[string]*watchedPair{},
 	}
 	if err := p.def.read(); err != nil {
 		return nil, err
@@ -130,6 +137,19 @@ func (p *CertPicker) pick(hello *tls.ClientHelloInfo, withImport bool) *tls.Cert
 	name := hello.ServerName
 	if p.share.cert != nil && name != "" && p.share.leaf.VerifyHostname(name) == nil {
 		return p.share.cert
+	}
+
+	if withImport && name != "" && p.Domain != nil {
+		if path := p.Domain(name); path != "" {
+			w := p.domains[path]
+			if w == nil {
+				w = &watchedPair{certPath: path, keyPath: path}
+				p.domains[path] = w
+			}
+			if _ = w.read(); w.cert != nil {
+				return w.cert // expired too, so the browser says why
+			}
+		}
 	}
 
 	if withImport {

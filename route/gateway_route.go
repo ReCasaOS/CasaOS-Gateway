@@ -117,8 +117,26 @@ func (g *GatewayRoute) codeHost(host string) bool {
 func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	gatewayMux := http.NewServeMux()
 	gatewayMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// an owner's domain is its app's, whatever the path: it never reaches the dashboard
+		if g.serveDomain(w, r) {
+			return
+		}
+
 		// the gateway's own routes (the certificate and its key) are never handed to an app's host
 		if !strings.HasPrefix(r.URL.Path, "/v1/gateway/") && !g.codeHost(r.Host) && g.serveHost(w, r) {
+			return
+		}
+
+		// The dashboard from here on. Once the owner has a domain, it answers local addresses only (CasaOS#294,
+		// Option A); the core learns from LocalHeader whether the caller is local, by the same rule.
+		local, seen := localRequest(r)
+		r.Header.Del(LocalHeader)
+		if local {
+			r.Header.Set(LocalHeader, "1")
+		} else if g.management.DashboardLocked() {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "The dashboard of this box answers on its local network and through a VPN only, not from "+seen+
+				". Connect from home or through your VPN to open it.", http.StatusForbidden)
 			return
 		}
 
@@ -170,23 +188,31 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 		return "", false
 	}
 
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	} else {
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // an IPv6 address on port 80
-	}
+	host := hostOnly(r)
 	if !m.Picker.ImportedCovers(host, time.Now()) {
 		return "", false
 	}
 
+	return httpsURL(host, port, r), true
+}
+
+// httpsURL is r's address over HTTPS on port, for host without its port.
+func httpsURL(host, port string, r *http.Request) string {
 	if port != "443" {
 		host = net.JoinHostPort(host, port)
 	} else if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
 
-	return "https://" + host + r.URL.RequestURI(), true
+	return "https://" + host + r.URL.RequestURI()
+}
+
+// hostOnly is r's Host without its port; an IPv6 address loses its brackets.
+func hostOnly(r *http.Request) string {
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		return h
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(r.Host, "["), "]") // no port: an IPv6 address on port 80, or a name
 }
 
 // behindHTTPS is a request a proxy in front received over HTTPS, as it says in X-Forwarded-Proto

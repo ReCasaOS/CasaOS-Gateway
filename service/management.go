@@ -32,6 +32,12 @@ type Management struct {
 	hostTargetMap map[string]string
 	hostProxyMap  map[string]*httputil.ReverseProxy
 
+	// the owner's domains, pushed whole by the core; their challenges come and go while requests are served
+	domainMu        sync.RWMutex
+	domains         map[string]*domainRoute
+	dashboardPublic bool
+	domainsPath     string // "" until LoadDomains: nothing is saved
+
 	State *State
 	Guard *guard.Guard // set by whoever builds the service; the routes need it
 
