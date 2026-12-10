@@ -277,7 +277,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 				Success: common_err.SUCCESS,
 				Message: common_err.GetMsg(common_err.SUCCESS),
 			})
-		})
+		}, m.ownerOnly) // moving or stopping it moves or stops the owner's redirect
 
 		// The owner's own certificate for the HTTPS port (CasaOS#176), and the redirect of browsers to it.
 		v1GatewayGroup.GET("/certificate", m.getCertificate, m.ownerOnly)

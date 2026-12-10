@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-Common/model"
 	"github.com/ReCasaOS/CasaOS-Gateway/common"
+	"github.com/ReCasaOS/CasaOS-Gateway/service"
 	"gotest.tools/v3/assert"
 )
 
@@ -105,6 +107,7 @@ func TestOnlyTheOwnerHandlesTheCertificate(t *testing.T) {
 			{http.MethodDelete, "/v1/gateway/certificate", nil},
 			{http.MethodGet, "/v1/gateway/httpsredirect", nil},
 			{http.MethodPut, "/v1/gateway/httpsredirect", map[string]bool{"enabled": false}},
+			{http.MethodPut, "/v1/gateway/httpsport", map[string]string{"port": "8443"}},
 		} {
 			w := env.do(t, call.method, call.path, tc.auth, call.body)
 			assert.Equal(t, w.Code, tc.want, "%s: %s %s", tc.name, call.method, call.path)
@@ -203,6 +206,15 @@ func TestNoImportWhenGatewayIniGivesTheCertificate(t *testing.T) {
 func redirectEnv(t *testing.T, notBefore, notAfter time.Time) (*readOnlyEnv, http.Handler) {
 	t.Helper()
 	env := newReadOnlyEnv(t)
+	redirectOn(t, env.mgmt, notBefore, notAfter)
+
+	return env, NewGatewayRoute(env.mgmt).GetRoute()
+}
+
+// redirectOn imports a certificate for nas.example.com and 2001:db8::5, serves HTTPS on 443 and
+// turns the redirect on.
+func redirectOn(t *testing.T, mgmt *service.Management, notBefore, notAfter time.Time) {
+	t.Helper()
 	dir := t.TempDir()
 	cert, key := serverPair(t, notBefore, notAfter, "nas.example.com", "2001:db8::5")
 	assert.NilError(t, os.MkdirAll(filepath.Join(dir, common.ImportedDir), 0o700))
@@ -210,12 +222,29 @@ func redirectEnv(t *testing.T, notBefore, notAfter time.Time) (*readOnlyEnv, htt
 
 	def, err := common.SelfSigned(dir)
 	assert.NilError(t, err)
-	env.mgmt.Picker, err = common.NewCertPicker(def, dir)
+	mgmt.Picker, err = common.NewCertPicker(def, dir)
 	assert.NilError(t, err)
-	env.mgmt.State.SetHTTPSServed("443")
-	assert.NilError(t, env.mgmt.State.SetHTTPSRedirect(true))
+	mgmt.State.SetHTTPSServed("443")
+	assert.NilError(t, mgmt.State.SetHTTPSRedirect(true))
+}
 
-	return env, NewGatewayRoute(env.mgmt).GetRoute()
+// With the dashboard's files alone registered, an API path falls to "/" too: the redirect still
+// leaves it on HTTP.
+func TestTheRedirectLeavesAnUnregisteredAPIPathAlone(t *testing.T) {
+	files := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(files.Close)
+	state := service.NewState()
+	assert.NilError(t, state.SetRuntimePath(t.TempDir()))
+	mgmt := service.NewManagementService(state)
+	assert.NilError(t, mgmt.CreateRoute(&model.Route{Path: "/", Target: files.URL}))
+	redirectOn(t, mgmt, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	h := NewGatewayRoute(mgmt).GetRoute()
+
+	assert.Equal(t, plain(h, http.MethodGet, "http://nas.example.com/", nil).Code, http.StatusTemporaryRedirect)
+	for _, p := range []string{"/v1", "/v1/users/status", "/v2/mcp/summary", "/v3/unknown"} {
+		w := plain(h, http.MethodGet, "http://nas.example.com"+p, nil)
+		assert.Assert(t, w.Code != http.StatusTemporaryRedirect, "%s was redirected", p)
+	}
 }
 
 func plain(h http.Handler, method, target string, edit func(*http.Request)) *httptest.ResponseRecorder {
