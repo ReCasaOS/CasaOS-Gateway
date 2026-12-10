@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -231,5 +232,147 @@ func TestDefaultPairFollowsTheFiles(t *testing.T) {
 func TestDefaultPairMustLoad(t *testing.T) {
 	if _, err := NewCertPicker(TLSConfig{CertFile: "nope", KeyFile: "nope"}, t.TempDir()); err == nil {
 		t.Fatal("a default pair that does not load must fail the picker")
+	}
+}
+
+// localConn is a connection known only by the address the client dialled.
+type localConn struct {
+	net.Conn
+	local net.Addr
+}
+
+func (c localConn) LocalAddr() net.Addr { return c.local }
+
+func importFor(t *testing.T, dir string, leaf issued) {
+	t.Helper()
+	pair, _, err := ParseImport(leaf.certPEM(), leaf.keyPEM(t), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveImport(dir, pair); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, ImportedPath(dir))
+}
+
+func pickAt(t *testing.T, p *CertPicker, ip string) []string {
+	t.Helper()
+	cert, err := p.GetCertificate(&tls.ClientHelloInfo{Conn: localConn{local: &net.TCPAddr{IP: net.ParseIP(ip), Port: 443}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf.DNSNames
+}
+
+func TestPicksTheImportedCertificateForTheNamesItCovers(t *testing.T) {
+	dir := t.TempDir()
+	p := newPicker(t, dir)
+	importFor(t, dir, server(t, nil, "nas.example.com", "192.168.1.10"))
+
+	if got := pick(t, p, "NAS.example.com"); len(got) != 1 || got[0] != "nas.example.com" {
+		t.Fatalf("the imported certificate must be served for its name: %v", got)
+	}
+	// a browser sends no name for an address: the address it dialled decides
+	if got := pickAt(t, p, "192.168.1.10"); len(got) != 1 || got[0] != "nas.example.com" {
+		t.Fatalf("the imported certificate must be served for its address: %v", got)
+	}
+	for _, name := range []string{"other.example.com", "casaos.local", ""} {
+		if got := pick(t, p, name); !isDefault(got) {
+			t.Fatalf("%q must get the box's own certificate: %v", name, got)
+		}
+	}
+	if got := pickAt(t, p, "10.0.0.5"); !isDefault(got) {
+		t.Fatalf("an address it does not cover must get the box's own certificate: %v", got)
+	}
+	if !p.ImportedCovers("nas.example.com", time.Now()) || p.ImportedCovers("other.example.com", time.Now()) {
+		t.Fatal("ImportedCovers must follow the names of the certificate")
+	}
+
+	if err := RemoveImport(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := pick(t, p, "nas.example.com"); !isDefault(got) {
+		t.Fatalf("removed, the import must no longer be served: %v", got)
+	}
+	if p.ImportedCovers("nas.example.com", time.Now()) {
+		t.Fatal("removed, the import covers nothing")
+	}
+}
+
+func TestTheShareCertificateWinsOverAnImportedWildcard(t *testing.T) {
+	dir := t.TempDir()
+	writePair(t, dir, "*.mybox.box.example.org")
+	p := newPicker(t, dir)
+	importFor(t, dir, server(t, nil, "*.mybox.box.example.org", "nas.example.com"))
+
+	if got := pick(t, p, "jellyfin.mybox.box.example.org"); len(got) != 1 {
+		t.Fatalf("a share name must get the share certificate: %v", got)
+	}
+	if got := pick(t, p, "nas.example.com"); len(got) != 2 {
+		t.Fatalf("a name of the import alone must get the import: %v", got)
+	}
+}
+
+// An expired import is still served, so the browser says why, but it no longer counts for the redirect.
+func TestAnExpiredImportIsServedButCoversNothing(t *testing.T) {
+	dir := t.TempDir()
+	p := newPicker(t, dir)
+	leaf := issue(t, x509.Certificate{DNSNames: []string{"nas.example.com"}, NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}, nil)
+	if err := os.MkdirAll(filepath.Join(dir, ImportedDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ImportedPath(dir), []byte(leaf.certPEM()+leaf.keyPEM(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, ImportedPath(dir))
+
+	if got := pick(t, p, "nas.example.com"); len(got) != 1 || got[0] != "nas.example.com" {
+		t.Fatalf("an expired import must still be served: %v", got)
+	}
+	if p.ImportedCovers("nas.example.com", time.Now()) {
+		t.Fatal("an expired import must not count for the redirect")
+	}
+	info, err := ReadImport(dir, time.Now())
+	if err != nil || info == nil || !info.Expired {
+		t.Fatalf("an expired import must say so: %+v %v", info, err)
+	}
+}
+
+// A real handshake: a client dialling an address sends no name, and gets the import that covers it.
+func TestAHandshakeByAddressGetsTheImport(t *testing.T) {
+	dir := t.TempDir()
+	p := newPicker(t, dir)
+	importFor(t, dir, server(t, nil, "nas.example.com", "127.0.0.1"))
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", p.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*tls.Conn).Handshake()
+			c.Close()
+		}
+	}()
+
+	for _, serverName := range []string{"", "nas.example.com"} {
+		c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, ServerName: serverName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.ConnectionState().PeerCertificates[0].DNSNames
+		c.Close()
+		if len(got) != 1 || got[0] != "nas.example.com" {
+			t.Fatalf("server name %q: the import must be served, got %v", serverName, got)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package common
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,18 +14,20 @@ import (
 const ShareCertFile, ShareKeyFile = "share.crt", "share.key"
 
 // CertPicker serves the share certificate when the client asks for a name it
-// covers, and the gateway's usual certificate otherwise.
+// covers, then the certificate the owner imported (ImportedPath) for the names
+// it covers, and the gateway's usual certificate otherwise.
 //
 // The share certificate is obtained by the core (ACME DNS-01 through the relay)
 // and dropped here; the gateway only serves it. It is re-read when the file's
 // mtime changes, so a renewal needs no restart.
 //
-// The default pair is followed the same way, so an administrator's renewal is
-// served without a restart.
+// The default pair and the imported one are followed the same way, so an
+// administrator's renewal or import is served without a restart.
 type CertPicker struct {
-	mu    sync.Mutex
-	def   watchedPair
-	share watchedPair
+	mu       sync.Mutex
+	def      watchedPair
+	share    watchedPair
+	imported watchedPair // chain and key in one file
 }
 
 // watchedPair is a certificate pair on disk, re-read when the certificate's
@@ -77,8 +80,9 @@ func (w *watchedPair) read() error {
 // NewCertPicker loads def, which must load, and watches it and dir/share.{crt,key}.
 func NewCertPicker(def TLSConfig, dir string) (*CertPicker, error) {
 	p := &CertPicker{
-		def:   watchedPair{certPath: def.CertFile, keyPath: def.KeyFile, sticky: true},
-		share: watchedPair{certPath: filepath.Join(dir, ShareCertFile), keyPath: filepath.Join(dir, ShareKeyFile)},
+		def:      watchedPair{certPath: def.CertFile, keyPath: def.KeyFile, sticky: true},
+		share:    watchedPair{certPath: filepath.Join(dir, ShareCertFile), keyPath: filepath.Join(dir, ShareKeyFile)},
+		imported: watchedPair{certPath: ImportedPath(dir), keyPath: ImportedPath(dir)},
 	}
 	if err := p.def.read(); err != nil {
 		return nil, err
@@ -88,20 +92,43 @@ func NewCertPicker(def TLSConfig, dir string) (*CertPicker, error) {
 }
 
 // GetCertificate is the share certificate when it exists and covers the server
-// name of the hello, else the default one. It never fails: a share pair that
-// cannot be read must not take the dashboard down with it.
+// name of the hello, else the imported one when it covers that name, else the
+// default one. A browser sends no name for an address: the imported certificate
+// is then served when it covers the address the client connected to. An expired
+// imported certificate is still served, so the browser says why. It never fails:
+// a pair that cannot be read must not take the dashboard down with it.
 func (p *CertPicker) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	_ = p.share.read()
+	_ = p.imported.read()
 	_ = p.def.read() // sticky: a failure keeps the pair loaded at start or since
 
-	if p.share.cert != nil && hello.ServerName != "" && p.share.leaf.VerifyHostname(hello.ServerName) == nil {
+	name := hello.ServerName
+	if p.share.cert != nil && name != "" && p.share.leaf.VerifyHostname(name) == nil {
 		return p.share.cert, nil
 	}
 
+	if name == "" && hello.Conn != nil {
+		name, _, _ = net.SplitHostPort(hello.Conn.LocalAddr().String())
+	}
+	if p.imported.cert != nil && name != "" && p.imported.leaf.VerifyHostname(name) == nil {
+		return p.imported.cert, nil
+	}
+
 	return p.def.cert, nil
+}
+
+// ImportedCovers reports an imported certificate, valid at now, that covers host.
+func (p *CertPicker) ImportedCovers(host string, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	_ = p.imported.read()
+	leaf := p.imported.leaf
+
+	return leaf != nil && !now.Before(leaf.NotBefore) && !now.After(leaf.NotAfter) && leaf.VerifyHostname(host) == nil
 }
 
 // Config is the TLS configuration of a listener that picks by name.

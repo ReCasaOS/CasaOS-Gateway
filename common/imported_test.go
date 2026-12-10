@@ -1,0 +1,218 @@
+package common
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// issued is a certificate and its key, as a CA or a server certificate of a test chain.
+type issued struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+func (i issued) certPEM() string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: i.cert.Raw}))
+}
+
+func (i issued) keyPEM(t *testing.T) string {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(i.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+// issue signs template with parent (itself when parent is nil).
+func issue(t *testing.T, template x509.Certificate, parent *issued) issued {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.SerialNumber, _ = rand.Int(rand.Reader, big.NewInt(1<<62))
+	if template.NotBefore.IsZero() {
+		template.NotBefore = time.Now().Add(-time.Hour)
+	}
+	if template.NotAfter.IsZero() {
+		template.NotAfter = time.Now().Add(90 * 24 * time.Hour)
+	}
+	signer, signerKey := &template, key
+	if parent != nil {
+		signer, signerKey = parent.cert, parent.key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, signer, &key.PublicKey, signerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issued{cert, key}
+}
+
+func ca(t *testing.T, name string, parent *issued) issued {
+	return issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: name}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}, parent)
+}
+
+func server(t *testing.T, parent *issued, names ...string) issued {
+	template := x509.Certificate{
+		Subject:     pkix.Name{CommonName: "server"},
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	for _, n := range names {
+		if ip := net.ParseIP(n); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, n)
+		}
+	}
+	return issue(t, template, parent)
+}
+
+func TestImportsAServerCertificateAndItsChain(t *testing.T) {
+	root := ca(t, "Home Root", nil)
+	inter := ca(t, "Home Intermediate", &root)
+	leaf := server(t, &inter, "nas.example.com", "192.168.1.10")
+
+	pair, info, err := ParseImport(leaf.certPEM()+inter.certPEM()+root.certPEM(), leaf.keyPEM(t), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(info.Names, ",") != "nas.example.com,192.168.1.10" || info.Issuer != "Home Intermediate" || info.Expired {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+	if _, err := tls.X509KeyPair(pair, pair); err != nil {
+		t.Fatalf("the kept file must load as one pair: %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := SaveImport(dir, pair); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(ImportedPath(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("the key is readable by others: %v", st.Mode())
+		}
+	}
+	entries, _ := os.ReadDir(filepath.Join(dir, ImportedDir))
+	if len(entries) != 1 {
+		t.Fatalf("a temporary file was left behind: %v", entries)
+	}
+
+	got, err := ReadImport(dir, time.Now())
+	if err != nil || got == nil || strings.Join(got.Names, ",") != "nas.example.com,192.168.1.10" {
+		t.Fatalf("read back: %+v %v", got, err)
+	}
+
+	if err := RemoveImport(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadImport(dir, time.Now()); got != nil || err != nil {
+		t.Fatalf("removed, yet read: %+v %v", got, err)
+	}
+	if err := RemoveImport(dir); err != nil {
+		t.Fatalf("removing nothing is not an error: %v", err)
+	}
+}
+
+// What mkcert and `openssl req -x509` make: one self-signed certificate, often marked as a CA,
+// with a PKCS#1 or SEC 1 key.
+func TestImportsASingleSelfSignedCertificate(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "nas.lan"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, DNSNames: []string{"nas.lan"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+
+	if _, info, err := ParseImport(certPEM, keyPEM, time.Now()); err != nil || info.Issuer != "nas.lan" {
+		t.Fatalf("%+v %v", info, err)
+	}
+}
+
+func TestImportRefusals(t *testing.T) {
+	root := ca(t, "Root", nil)
+	inter := ca(t, "Intermediate", &root)
+	leaf := server(t, &inter, "nas.example.com")
+	other := server(t, &inter, "nas.example.com")
+	expired := issue(t, x509.Certificate{DNSNames: []string{"nas.example.com"}, NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(-24 * time.Hour)}, &inter)
+	early := issue(t, x509.Certificate{DNSNames: []string{"nas.example.com"}, NotBefore: time.Now().Add(24 * time.Hour)}, &inter)
+	nameless := issue(t, x509.Certificate{Subject: pkix.Name{CommonName: "nas.example.com"}}, &inter)
+	client := issue(t, x509.Certificate{DNSNames: []string{"nas.example.com"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, &inter)
+
+	keyBlock, _ := pem.Decode([]byte(leaf.keyPEM(t)))
+	legacyEncrypted := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-128-CBC,00"}, Bytes: keyBlock.Bytes}))
+	pkcs8Encrypted := string(pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: keyBlock.Bytes}))
+
+	for _, tc := range []struct {
+		name, chain, key, want string
+	}{
+		{"not PEM", "hello", leaf.keyPEM(t), "no certificate found"},
+		{"a broken certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", leaf.keyPEM(t), "does not read"},
+		{"the key in the certificate field", leaf.certPEM() + leaf.keyPEM(t), leaf.keyPEM(t), "other than certificates"},
+		{"no key", leaf.certPEM(), "", "no private key found"},
+		{"a certificate as the key", leaf.certPEM(), leaf.certPEM(), "holds a certificate"},
+		{"two keys", leaf.certPEM(), leaf.keyPEM(t) + other.keyPEM(t), "more than one private key"},
+		{"a broken key", leaf.certPEM(), "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", "does not read"},
+		{"a legacy encrypted key", leaf.certPEM(), legacyEncrypted, "passphrase"},
+		{"a PKCS#8 encrypted key", leaf.certPEM(), pkcs8Encrypted, "passphrase"},
+		{"the key of another certificate", leaf.certPEM(), other.keyPEM(t), "does not belong"},
+		{"the chain in reverse", root.certPEM() + inter.certPEM() + leaf.certPEM(), leaf.keyPEM(t), "was not signed by"},
+		{"an issuer missing in the middle", leaf.certPEM() + root.certPEM(), leaf.keyPEM(t), "was not signed by"},
+		{"expired", expired.certPEM(), expired.keyPEM(t), "expired on"},
+		{"not valid yet", early.certPEM(), early.keyPEM(t), "not valid before"},
+		{"no subject alternative name", nameless.certPEM(), nameless.keyPEM(t), "names no domain"},
+		{"a client certificate", client.certPEM(), client.keyPEM(t), "not made for a web server"},
+		{"too large", leaf.certPEM() + strings.Repeat(" ", ImportMax), leaf.keyPEM(t), "too large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair, _, err := ParseImport(tc.chain, tc.key, time.Now())
+			if err == nil || pair != nil {
+				t.Fatal("accepted")
+			}
+			if _, ok := err.(ImportError); !ok {
+				t.Fatalf("not an ImportError: %T %v", err, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%q does not say %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "PRIVATE KEY") || strings.Contains(err.Error(), "AAAA") {
+				t.Fatalf("the refusal quotes the key: %q", err)
+			}
+		})
+	}
+}

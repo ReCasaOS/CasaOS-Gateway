@@ -1,8 +1,10 @@
 package route
 
 import (
+	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/ReCasaOS/CasaOS-Gateway/pkg/guard"
@@ -127,6 +129,12 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 			return
 		}
 
+		if target, ok := g.httpsTarget(r); ok {
+			w.Header().Set("Cache-Control", "no-store") // the owner may turn it off again
+			http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+			return
+		}
+
 		proxy := g.management.GetProxy(r.URL.Path)
 
 		if proxy == nil {
@@ -142,4 +150,39 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	})
 
 	return gatewayMux
+}
+
+// httpsTarget is where a browser opening the dashboard over plain HTTP is sent when the owner
+// turned the redirect on (CasaOS#176): a GET or HEAD of the dashboard's own files, not of an app's
+// host, from another machine, by a name or address the imported certificate covers while it is
+// valid, and while the HTTPS port is served. The API (/v1, /v2...), /ping, writes, websockets, the
+// box's own services and a proxy that already speaks HTTPS are never sent: they go on as before.
+func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
+	m := g.management
+	port := m.State.GetHTTPSServed()
+	if r.TLS != nil || !m.State.GetHTTPSRedirect() || port == "" || m.Picker == nil ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+		!g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
+		return "", false
+	}
+
+	if peer, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || net.ParseIP(peer).IsLoopback() {
+		return "", false
+	}
+
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if !m.Picker.ImportedCovers(host, time.Now()) {
+		return "", false
+	}
+
+	if port != "443" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+
+	return "https://" + host + r.URL.RequestURI(), true
 }

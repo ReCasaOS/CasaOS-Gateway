@@ -14,6 +14,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-Common/model"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/ReCasaOS/CasaOS-Gateway/common"
 	"github.com/ReCasaOS/CasaOS-Gateway/pkg/guard"
 	"go.uber.org/zap"
 )
@@ -33,6 +34,9 @@ type Management struct {
 
 	State *State
 	Guard *guard.Guard // set by whoever builds the service; the routes need it
+
+	TLSDir string             // the gateway's certificates; the owner's own is imported there
+	Picker *common.CertPicker // set once the gateway's listeners have one; nil before, or when it could not be built
 }
 
 func NewManagementService(state *State) *Management {

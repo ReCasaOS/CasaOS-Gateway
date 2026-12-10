@@ -26,7 +26,10 @@ const (
 	// itself, when no certificate is supplied above. Empty is the default,
 	// 443; "0" turns it off.
 	ConfigKeyGatewayHTTPSPort = "gateway.HTTPSPort"
-	ConfigKeyRuntimePath    = "common.RuntimePath"
+	// Browsers opening the dashboard over plain HTTP by a name the imported certificate covers
+	// are sent to the HTTPS port. Off by default; the dashboard turns it on.
+	ConfigKeyGatewayHTTPSRedirect = "gateway.HTTPSRedirect"
+	ConfigKeyRuntimePath          = "common.RuntimePath"
 	// Where the Gateway keeps state that must survive a reboot (the runtime path is tmpfs).
 	ConfigKeyDataPath = "gateway.DataPath"
 	ConfigKeyGeoPath  = "gateway.GeoPath"
