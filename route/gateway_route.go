@@ -161,7 +161,7 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 	m := g.management
 	port := m.State.GetHTTPSServed()
 	if r.TLS != nil || !m.State.GetHTTPSRedirect() || port == "" || m.Picker == nil || behindHTTPS(r) ||
-		!g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
+		r.Header.Get("Upgrade") != "" || !g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
 		return "", false
 	}
 

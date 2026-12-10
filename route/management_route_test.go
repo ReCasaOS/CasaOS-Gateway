@@ -120,6 +120,29 @@ func TestCreateRoute(t *testing.T) {
 	assert.Equal(t, route.Target, routes[0].Target)
 }
 
+// No registrar can take the gateway's own routes: the certificate's private key goes there.
+func TestTheGatewayRoutesCannotBeTaken(t *testing.T) {
+	defer setup(t)(t)
+
+	for _, path := range []string{"/v1/gateway", "/v1/gateway/certificate", "/v1/gateway/port"} {
+		body, err := json.Marshal(&model.Route{Path: path, Target: "http://localhost:8080"})
+		assert.NilError(t, err)
+		req, _ := http.NewRequest(http.MethodPost, "/v1/gateway/routes", bytes.NewReader(body))
+		asService(req)
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		w := httptest.NewRecorder()
+		_router.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, path)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "/v1/gateway/routes", nil)
+	asService(req)
+	w := httptest.NewRecorder()
+	_router.ServeHTTP(w, req)
+	var routes []*model.Route
+	assert.NilError(t, json.NewDecoder(w.Body).Decode(&routes))
+	assert.Equal(t, 0, len(routes))
+}
+
 func TestChangePort(t *testing.T) {
 	defer setup(t)(t)
 

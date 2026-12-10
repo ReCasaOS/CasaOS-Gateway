@@ -95,9 +95,11 @@ func SaveConfig(config *viper.Viper, key string, value any) error {
 	if err != nil {
 		_ = os.Remove(tmp)
 		config.Set(key, old)
+		return err
 	}
+	syncDir(filepath.Dir(path))
 
-	return err
+	return nil
 }
 
 func GatewayConfigFilePath() string {

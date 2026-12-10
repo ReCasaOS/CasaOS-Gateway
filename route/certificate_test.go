@@ -271,6 +271,10 @@ func TestTheRedirectLeavesEverythingElseOnHTTP(t *testing.T) {
 		{"a service of the box on loopback", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.RemoteAddr = "127.0.0.1:40000" }},
 		{"a service of the box on IPv6 loopback", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.RemoteAddr = "[::1]:40000" }},
 		{"a proxy that speaks HTTPS", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https") }},
+		{"a websocket", http.MethodGet, "http://nas.example.com/", func(r *http.Request) {
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", "websocket")
+		}},
 		{"proxies that spoke HTTPS first", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https, http") }},
 		{"a proxy that says Forwarded", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.Header.Set("Forwarded", "for=192.168.1.20;proto=https") }},
 		{"the HTTPS port itself", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.TLS = &tls.ConnectionState{} }},

@@ -120,6 +120,18 @@ func TestAnIssuerEndsTheChain(t *testing.T) {
 		t.Fatalf("read back, the chain is over when its issuer is: %+v %v", got, err)
 	}
 
+	// a cross-signed issuer keeps its name under another key: it is no root, its dates count
+	cross := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Old Root"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(-time.Hour),
+	}, &oldRoot)
+	leaf = server(t, &cross, "nas.example.com")
+	for _, chain := range []string{leaf.certPEM() + cross.certPEM() + oldRoot.certPEM(), leaf.certPEM() + cross.certPEM()} {
+		if _, _, err := ParseImport(chain, leaf.keyPEM(t), now); err == nil || !strings.Contains(err.Error(), "certificate 2 of the chain, an issuer, is valid from") {
+			t.Fatalf("an expired issuer under a root's name must be refused: %v", err)
+		}
+	}
+
 	gone := issue(t, x509.Certificate{
 		Subject: pkix.Name{CommonName: "Gone Intermediate"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 		NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(-time.Hour),

@@ -107,8 +107,8 @@ func ParseImport(chainPEM, keyPEM string, now time.Time) ([]byte, CertInfo, erro
 	if now.After(leaf.NotAfter) {
 		return nil, CertInfo{}, ImportError("the certificate expired on " + leaf.NotAfter.UTC().Format(time.DateOnly))
 	}
-	for i, c := range certs[1:] {
-		if !selfSigned(c) && (now.Before(c.NotBefore) || now.After(c.NotAfter)) {
+	for i, c := range issuers(certs) {
+		if now.Before(c.NotBefore) || now.After(c.NotAfter) {
 			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d of the chain, an issuer, is valid from %s to %s only: get the current chain from your certificate authority",
 				i+2, c.NotBefore.UTC().Format(time.DateOnly), c.NotAfter.UTC().Format(time.DateOnly)))
 		}
@@ -206,18 +206,26 @@ func forWebServer(c *x509.Certificate) bool {
 	return false
 }
 
-// selfSigned is a root: browsers check their own copy, so its dates in a chain do not count.
-func selfSigned(c *x509.Certificate) bool { return bytes.Equal(c.RawIssuer, c.RawSubject) }
+// issuers are the certificates sent above the server certificate whose dates count: all of them
+// but a root at the end, signed by its own key, which browsers take from their own store.
+func issuers(chain []*x509.Certificate) []*x509.Certificate {
+	up := chain[1:]
+	if n := len(up); n > 0 {
+		root := up[n-1]
+		if bytes.Equal(root.RawIssuer, root.RawSubject) && root.CheckSignature(root.SignatureAlgorithm, root.RawTBSCertificate, root.Signature) == nil {
+			up = up[:n-1]
+		}
+	}
+
+	return up
+}
 
 // Validity is when chain, the server certificate first, can be served: the server certificate and
 // every issuer sent with it must be valid, except a root. An issuer can expire before the
 // certificate it signed.
 func Validity(chain []*x509.Certificate) (from, until time.Time) {
 	from, until = chain[0].NotBefore, chain[0].NotAfter
-	for _, c := range chain[1:] {
-		if selfSigned(c) {
-			continue
-		}
+	for _, c := range issuers(chain) {
 		if c.NotBefore.After(from) {
 			from = c.NotBefore
 		}
@@ -269,7 +277,21 @@ func SaveImport(dir string, pair []byte) error {
 		return err
 	}
 
-	return os.Rename(f.Name(), ImportedPath(dir))
+	if err := os.Rename(f.Name(), ImportedPath(dir)); err != nil {
+		return err
+	}
+	syncDir(d)
+
+	return nil
+}
+
+// syncDir makes a rename in dir last through a power cut. Best effort: the rename is done, and
+// some systems cannot sync a directory.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 // ReadImport is the imported certificate in dir, or nil when there is none.
