@@ -3,6 +3,7 @@ package route
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -92,6 +93,37 @@ func TestManagementCallsLetTheOwnerAndServicesThrough(t *testing.T) {
 		assert.Equal(t, len(env.mgmt.GetHosts()), 0, "%s: the host is set, then removed", who)
 		assert.Equal(t, env.mgmt.GetGatewayPort(), "8080", who)
 		assert.Assert(t, env.mgmt.Guard.Status().Configured, who)
+	}
+}
+
+// A service of this box is told by the connection it comes on, never by a header it could write.
+func TestInternalIsReadFromTheConnection(t *testing.T) {
+	env := newOwnerEnv(t)
+	secret := env.internal(t)
+
+	for _, tc := range []struct {
+		name, peer, auth string
+		header           map[string]string
+		want             int
+	}{
+		{"a forged X-Forwarded-For, no secret", "192.0.2.10:1234", "", map[string]string{"X-Forwarded-For": "127.0.0.1"}, http.StatusUnauthorized},
+		{"a forged X-Forwarded-For, from elsewhere", "192.0.2.10:1234", secret, map[string]string{"X-Forwarded-For": "127.0.0.1"}, http.StatusUnauthorized},
+		{"a forged X-Real-IP, from elsewhere", "192.0.2.10:1234", secret, map[string]string{"X-Real-IP": "127.0.0.1"}, http.StatusUnauthorized},
+		{"proxied by the gateway from its public port", "127.0.0.1:1234", secret, map[string]string{"X-Forwarded-For": "192.0.2.10"}, http.StatusUnauthorized},
+		{"a service of this box", "127.0.0.1:1234", secret, nil, http.StatusOK},
+		{"a service of this box, over IPv6", "[::1]:1234", secret, nil, http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/gateway/routes", nil)
+		req.RemoteAddr = tc.peer
+		if tc.auth != "" {
+			req.Header.Set("Authorization", tc.auth)
+		}
+		for k, v := range tc.header {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		env.router.ServeHTTP(w, req)
+		assert.Equal(t, w.Code, tc.want, tc.name)
 	}
 }
 

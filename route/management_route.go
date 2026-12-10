@@ -38,6 +38,16 @@ func NewManagementRoute(management *service.Management) *ManagementRoute {
 func (m *ManagementRoute) GetRoute() http.Handler {
 	e := echo.New()
 
+	// The caller's address is the connection's, never a header. A request the gateway proxied from
+	// its public port (it always adds X-Forwarded-For) comes from outside the box: no address.
+	direct := echo.ExtractIPDirect()
+	e.IPExtractor = func(r *http.Request) string {
+		if r.Header.Get(echo.HeaderXForwardedFor) != "" {
+			return ""
+		}
+		return direct(r)
+	}
+
 	e.Use((echo_middleware.CORSWithConfig(echo_middleware.CORSConfig{
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{echo.POST, echo.GET, echo.OPTIONS, echo.PUT, echo.DELETE},
