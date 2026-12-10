@@ -178,6 +178,9 @@ func (g *Management) DomainProxy(host string) (*httputil.ReverseProxy, bool) {
 // DomainCertFile is the file of name's certificate, from the source the owner chose, or "" when name is not
 // one of the owner's domains. The certificate picker serves it on the HTTPS port.
 func (g *Management) DomainCertFile(name string) string {
+	if g.GetHostProxy(name) != nil {
+		return "" // a shared app's host is the host table's, over HTTPS as over HTTP
+	}
 	g.domainMu.RLock()
 	defer g.domainMu.RUnlock()
 

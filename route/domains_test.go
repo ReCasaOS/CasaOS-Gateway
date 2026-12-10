@@ -315,6 +315,7 @@ func TestASharedAppsHostIsNeverADomain(t *testing.T) {
 	// a core gone wrong pushes the same name as a domain: the host table keeps it, with whatever guards it there
 	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{Domains: []service.Domain{{Host: "jellyfin.mybox.example.org", Target: env.app, Cert: service.CertLetsEncrypt}}}))
 	assert.Equal(t, env.get(t, "jellyfin.mybox.example.org", "/", "192.168.1.2:4000", true, nil).Body.String(), "shared /")
+	assert.Equal(t, env.mgmt.DomainCertFile("jellyfin.mybox.example.org"), "", "nor its certificate over HTTPS")
 }
 
 func TestAListThatDoesNotReadKeepsTheDashboardClosed(t *testing.T) {
