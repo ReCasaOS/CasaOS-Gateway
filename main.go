@@ -206,7 +206,7 @@ func main() {
 		fx.Provide(func(state *service.State) (*service.Management, error) {
 			m := service.NewManagementService(state)
 			m.TLSDir, m.TLSFromConfig = _tlsDir, _gatewayTLS.Enabled()
-			if err := m.LoadDomains(_dataPath); err != nil { // the core pushes them again within a minute of its start
+			if err := m.LoadDomains(_dataPath); err != nil { // the core pushes them again at its next pass
 				logger.Error("Failed to load the domains", zap.Error(err))
 			}
 

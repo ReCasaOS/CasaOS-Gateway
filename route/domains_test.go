@@ -350,4 +350,13 @@ func TestDomainsSurviveARestart(t *testing.T) {
 	_, ok := again.DomainChallenge("app.example.com", testToken)
 	assert.Assert(t, !ok, "challenges are never kept")
 	assert.Equal(t, again.DomainCertFile("other.example.com"), "")
+
+	// gateway.ini gives the public port its own certificate since: the domains are not served, nor the dashboard closed
+	ownTLS := service.NewManagementService(state)
+	ownTLS.TLSDir, ownTLS.TLSFromConfig = "/tls", true
+	assert.NilError(t, ownTLS.LoadDomains(dir))
+	assert.Assert(t, !ownTLS.DashboardLocked())
+	assert.Equal(t, ownTLS.DomainCertFile("app.example.com"), "")
+	_, err := os.Stat(filepath.Join(dir, service.DomainsFile))
+	assert.NilError(t, err, "the list stays for when gateway.ini gives the port back")
 }

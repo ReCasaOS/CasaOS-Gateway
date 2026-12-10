@@ -85,9 +85,14 @@ func (g *Management) LoadDomains(dir string) error {
 	defer g.domainMu.Unlock()
 	if err != nil {
 		// a list that was saved and does not read may have closed the dashboard: it stays closed to the internet
-		// until the core pushes the list again, within a minute of its start
+		// until the core pushes the list again, at its next pass (within 15 minutes)
 		g.domainsUnread = true
 		return err
+	}
+	if g.TLSFromConfig {
+		// gateway.ini gave the public port its own certificate since the list was saved: no domain is served, as
+		// none is taken in that mode. The file stays, for when gateway.ini gives the port back.
+		routes = nil
 	}
 	g.domains, g.dashboardPublic = routes, c.DashboardPublic
 	return nil
