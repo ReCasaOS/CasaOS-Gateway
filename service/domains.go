@@ -72,22 +72,23 @@ func (g *Management) LoadDomains(dir string) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
 
 	var c DomainsConfig
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return err
-	}
-
-	routes, err := domainRoutes(c, nil)
-	if err != nil {
-		return err
+	var routes map[string]*domainRoute
+	if err == nil {
+		if err = json.Unmarshal(raw, &c); err == nil {
+			routes, err = domainRoutes(c, nil)
+		}
 	}
 
 	g.domainMu.Lock()
 	defer g.domainMu.Unlock()
+	if err != nil {
+		// a list that was saved and does not read may have closed the dashboard: it stays closed to the internet
+		// until the core pushes the list again, within a minute of its start
+		g.domainsUnread = true
+		return err
+	}
 	g.domains, g.dashboardPublic = routes, c.DashboardPublic
 	return nil
 }
@@ -117,7 +118,7 @@ func (g *Management) SetDomains(c DomainsConfig) error {
 		}
 	}
 
-	g.domains, g.dashboardPublic = routes, c.DashboardPublic
+	g.domains, g.dashboardPublic, g.domainsUnread = routes, c.DashboardPublic, false
 	return nil
 }
 
@@ -187,7 +188,7 @@ func (g *Management) DomainCertFile(name string) string {
 func (g *Management) DashboardLocked() bool {
 	g.domainMu.RLock()
 	defer g.domainMu.RUnlock()
-	return len(g.domains) > 0 && !g.dashboardPublic
+	return g.domainsUnread || (len(g.domains) > 0 && !g.dashboardPublic)
 }
 
 // SetChallenge serves keyAuth at /.well-known/acme-challenge/<token> of host, over plain HTTP.

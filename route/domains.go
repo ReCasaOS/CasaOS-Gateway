@@ -100,6 +100,23 @@ func localRequest(r *http.Request) (local bool, seen string) {
 		}
 	}
 
+	// Forwarded (RFC 7239): for="[2001:db8::1]:4711" or for=192.0.2.60; "unknown" and hidden names are not local
+	for _, header := range r.Header.Values("Forwarded") {
+		for _, pair := range strings.FieldsFunc(header, func(c rune) bool { return c == ',' || c == ';' }) {
+			key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+			if !ok || !strings.EqualFold(key, "for") {
+				continue
+			}
+			value = strings.Trim(value, `"`)
+			if host, _, err := net.SplitHostPort(value); err == nil {
+				value = host
+			}
+			if value = strings.Trim(value, "[]"); !localAddr(value) {
+				return false, value
+			}
+		}
+	}
+
 	return true, ""
 }
 

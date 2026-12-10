@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -181,6 +182,9 @@ func TestTheDashboardAnswersLocalAddressesOnceADomainIsSet(t *testing.T) {
 		{"127.0.0.1:4000", map[string]string{"X-Forwarded-For": "192.168.1.2, 198.51.100.7"}, "198.51.100.7"}, // a proxy on the box
 		{"172.17.0.2:4000", map[string]string{"X-Real-IP": "198.51.100.7"}, "198.51.100.7"},                   // a proxy in Docker
 		{"192.168.1.2:4000", map[string]string{"X-Forwarded-For": "unknown"}, "unknown"},
+		{"127.0.0.1:4000", map[string]string{"Forwarded": `for="[2001:db8::5]:4711";proto=https`}, "2001:db8::5"}, // RFC 7239
+		{"127.0.0.1:4000", map[string]string{"Forwarded": "for=192.168.1.2, For=198.51.100.7"}, "198.51.100.7"},
+		{"127.0.0.1:4000", map[string]string{"Forwarded": "for=_hidden;proto=https"}, "_hidden"},
 	} {
 		w := dashboard(tc.from, tc.header)
 		assert.Equal(t, w.Code, http.StatusForbidden, tc.from)
@@ -192,6 +196,7 @@ func TestTheDashboardAnswersLocalAddressesOnceADomainIsSet(t *testing.T) {
 	}
 	// a local proxy in front still gets in when it says so
 	assert.Equal(t, dashboard("127.0.0.1:4000", map[string]string{"X-Forwarded-For": "192.168.1.2"}).Body.String(), "dashboard local=1")
+	assert.Equal(t, dashboard("127.0.0.1:4000", map[string]string{"Forwarded": `for="192.168.1.2:5000";proto=https;by=127.0.0.1`}).Body.String(), "dashboard local=1")
 
 	// apps stay apps: the domain and a shared app's host
 	assert.Equal(t, env.get(t, "app.example.com", "/", "203.0.113.5:4000", true, nil).Body.String(), "app /")
@@ -299,6 +304,31 @@ func TestADomainTakesTheOwnersCertificateForItsNameOnly(t *testing.T) {
 	_, err = os.Stat(common.DomainCertPath(env.mgmt.TLSDir, "app.example.com", false))
 	assert.Assert(t, os.IsNotExist(err), "Let's Encrypt's file is the core's")
 	assert.Assert(t, !strings.Contains(w.Body.String(), "PRIVATE"), "never the key back")
+}
+
+func TestASharedAppsHostIsNeverADomain(t *testing.T) {
+	env := newDomainEnv(t)
+	shared := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "shared "+r.URL.Path) }))
+	t.Cleanup(shared.Close)
+	assert.NilError(t, env.mgmt.SetHost(service.HostRoute{Host: "jellyfin.mybox.example.org", Target: shared.URL}))
+	// a core gone wrong pushes the same name as a domain: the host table keeps it, with whatever guards it there
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{Domains: []service.Domain{{Host: "jellyfin.mybox.example.org", Target: env.app, Cert: service.CertLetsEncrypt}}}))
+	assert.Equal(t, env.get(t, "jellyfin.mybox.example.org", "/", "192.168.1.2:4000", true, nil).Body.String(), "shared /")
+}
+
+func TestAListThatDoesNotReadKeepsTheDashboardClosed(t *testing.T) {
+	dir := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, service.DomainsFile), []byte(`{"domains": [`), 0o600))
+	state := service.NewState()
+	assert.NilError(t, state.SetRuntimePath(t.TempDir()))
+
+	m := service.NewManagementService(state)
+	assert.Assert(t, m.LoadDomains(dir) != nil)
+	assert.Assert(t, m.DashboardLocked(), "the saved list may have closed it")
+
+	// the core's push says what holds
+	assert.NilError(t, m.SetDomains(service.DomainsConfig{}))
+	assert.Assert(t, !m.DashboardLocked())
 }
 
 func TestDomainsSurviveARestart(t *testing.T) {

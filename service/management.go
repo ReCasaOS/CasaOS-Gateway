@@ -37,6 +37,7 @@ type Management struct {
 	domains         map[string]*domainRoute
 	dashboardPublic bool
 	domainsPath     string // "" until LoadDomains: nothing is saved
+	domainsUnread   bool   // the saved list did not read at start: the dashboard is closed until a push
 
 	State *State
 	Guard *guard.Guard // set by whoever builds the service; the routes need it

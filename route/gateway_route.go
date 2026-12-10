@@ -117,8 +117,9 @@ func (g *GatewayRoute) codeHost(host string) bool {
 func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	gatewayMux := http.NewServeMux()
 	gatewayMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// an owner's domain is its app's, whatever the path: it never reaches the dashboard
-		if g.serveDomain(w, r) {
+		// an owner's domain is its app's, whatever the path: it never reaches the dashboard. A shared app's host
+		// is the host table's, and keeps its access code: the core never makes one a domain.
+		if g.management.GetHostProxy(r.Host) == nil && g.serveDomain(w, r) {
 			return
 		}
 
