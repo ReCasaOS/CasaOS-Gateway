@@ -75,6 +75,12 @@ func TestADomainIsItsAppsOverHTTPS(t *testing.T) {
 		assert.Equal(t, w.Body.String(), "app "+path)
 	}
 
+	// the name as a browser may write it: any case, a port, the root's dot
+	for _, host := range []string{"APP.example.com.", "app.example.com:8443", "App.Example.Com.:443"} {
+		w := env.get(t, host, "/", "203.0.113.5:4000", true, nil)
+		assert.Equal(t, w.Body.String(), "app /", host)
+	}
+
 	// a proxy in front that received HTTPS
 	w := env.get(t, "app.example.com:80", "/", "192.168.1.2:4000", false, map[string]string{"X-Forwarded-Proto": "https"})
 	assert.Equal(t, w.Body.String(), "app /")
