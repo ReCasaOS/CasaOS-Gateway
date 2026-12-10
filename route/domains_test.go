@@ -331,6 +331,13 @@ func TestAListThatDoesNotReadKeepsTheDashboardClosed(t *testing.T) {
 	// the core's push says what holds
 	assert.NilError(t, m.SetDomains(service.DomainsConfig{}))
 	assert.Assert(t, !m.DashboardLocked())
+
+	// gateway.ini gives the port its own certificate: no domain is served, and no push could open it again
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, service.DomainsFile), []byte(`{"domains": [`), 0o600))
+	ownTLS := service.NewManagementService(state)
+	ownTLS.TLSFromConfig = true
+	assert.Assert(t, ownTLS.LoadDomains(dir) != nil)
+	assert.Assert(t, !ownTLS.DashboardLocked())
 }
 
 func TestDomainsSurviveARestart(t *testing.T) {
