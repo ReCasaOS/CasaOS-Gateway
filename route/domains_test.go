@@ -190,10 +190,11 @@ func TestTheDashboardAnswersLocalAddressesOnceADomainIsSet(t *testing.T) {
 		assert.Equal(t, w.Code, http.StatusForbidden, tc.from)
 		assert.Assert(t, strings.Contains(w.Body.String(), "not from "+tc.seen+"."), w.Body.String())
 	}
-	// every dashboard path, its API and /ping included
-	for _, path := range []string{"/ping", "/v1/users/login", "/v2/app_management/compose"} {
+	// every dashboard path, its API included; /ping, the Gateway's check of itself on a public address, says pong only
+	for _, path := range []string{"/", "/v1/users/login", "/v2/app_management/compose"} {
 		assert.Equal(t, env.get(t, "192.168.1.5", path, "203.0.113.5:4000", false, nil).Code, http.StatusForbidden, path)
 	}
+	assert.Equal(t, env.get(t, "203.0.113.9:80", "/ping", "203.0.113.9:4000", false, nil).Body.String(), "pong from gateway service")
 	// a local proxy in front still gets in when it says so
 	assert.Equal(t, dashboard("127.0.0.1:4000", map[string]string{"X-Forwarded-For": "192.168.1.2"}).Body.String(), "dashboard local=1")
 	assert.Equal(t, dashboard("127.0.0.1:4000", map[string]string{"Forwarded": `for="192.168.1.2:5000";proto=https;by=127.0.0.1`}).Body.String(), "dashboard local=1")

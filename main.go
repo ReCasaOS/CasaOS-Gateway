@@ -500,6 +500,7 @@ func reloadGateway(port string, route *http.ServeMux) error {
 	// test if gateway is running
 	url := _gatewayTLS.Scheme() + "://" + addr + "/ping"
 	if err := pkg.CheckURLWithRetry(url, 10); err != nil {
+		gatewayNew.Close() // frees the port, so the same move can be tried again
 		return err
 	}
 

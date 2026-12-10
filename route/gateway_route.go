@@ -128,6 +128,16 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 			return
 		}
 
+		// the Gateway's own readiness check, which says nothing: it answers whatever the lock, as the Gateway
+		// probes itself on the address it listens on, a public one included
+		if r.URL.Path == "/ping" {
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte("pong from gateway service")); err != nil {
+				logger.Error("Failed to `pong` in resposne to `ping`", zap.Any("error", err))
+			}
+			return
+		}
+
 		// The dashboard from here on. Once the owner has a domain, it answers local addresses only (CasaOS#294,
 		// Option A); the core learns from LocalHeader whether the caller is local, by the same rule.
 		local, seen := localRequest(r)
@@ -138,14 +148,6 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "The dashboard of this box answers on its local network and through a VPN only, not from "+seen+
 				". Connect from home or through your VPN to open it.", http.StatusForbidden)
-			return
-		}
-
-		if r.URL.Path == "/ping" {
-			w.WriteHeader(http.StatusOK)
-			if _, err := w.Write([]byte("pong from gateway service")); err != nil {
-				logger.Error("Failed to `pong` in resposne to `ping`", zap.Any("error", err))
-			}
 			return
 		}
 
