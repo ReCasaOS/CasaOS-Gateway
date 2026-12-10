@@ -255,9 +255,23 @@ func importFor(t *testing.T, dir string, leaf issued) {
 	touch(t, ImportedPath(dir))
 }
 
+// pickHTTPS is the certificate the HTTPS port serves for name.
+func pickHTTPS(t *testing.T, p *CertPicker, name string) []string {
+	t.Helper()
+	cert, err := p.GetHTTPSCertificate(&tls.ClientHelloInfo{ServerName: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf.DNSNames
+}
+
 func pickAt(t *testing.T, p *CertPicker, ip string) []string {
 	t.Helper()
-	cert, err := p.GetCertificate(&tls.ClientHelloInfo{Conn: localConn{local: &net.TCPAddr{IP: net.ParseIP(ip), Port: 443}}})
+	cert, err := p.GetHTTPSCertificate(&tls.ClientHelloInfo{Conn: localConn{local: &net.TCPAddr{IP: net.ParseIP(ip), Port: 443}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +287,7 @@ func TestPicksTheImportedCertificateForTheNamesItCovers(t *testing.T) {
 	p := newPicker(t, dir)
 	importFor(t, dir, server(t, nil, "nas.example.com", "192.168.1.10"))
 
-	if got := pick(t, p, "NAS.example.com"); len(got) != 1 || got[0] != "nas.example.com" {
+	if got := pickHTTPS(t, p, "NAS.example.com"); len(got) != 1 || got[0] != "nas.example.com" {
 		t.Fatalf("the imported certificate must be served for its name: %v", got)
 	}
 	// a browser sends no name for an address: the address it dialled decides
@@ -281,12 +295,16 @@ func TestPicksTheImportedCertificateForTheNamesItCovers(t *testing.T) {
 		t.Fatalf("the imported certificate must be served for its address: %v", got)
 	}
 	for _, name := range []string{"other.example.com", "casaos.local", ""} {
-		if got := pick(t, p, name); !isDefault(got) {
+		if got := pickHTTPS(t, p, name); !isDefault(got) {
 			t.Fatalf("%q must get the box's own certificate: %v", name, got)
 		}
 	}
 	if got := pickAt(t, p, "10.0.0.5"); !isDefault(got) {
 		t.Fatalf("an address it does not cover must get the box's own certificate: %v", got)
+	}
+	// the share listener, and the public port when gateway.ini gives it a certificate, never serve it
+	if got := pick(t, p, "nas.example.com"); !isDefault(got) {
+		t.Fatalf("only the HTTPS port serves the import: %v", got)
 	}
 	if !p.ImportedCovers("nas.example.com", time.Now()) || p.ImportedCovers("other.example.com", time.Now()) {
 		t.Fatal("ImportedCovers must follow the names of the certificate")
@@ -295,7 +313,7 @@ func TestPicksTheImportedCertificateForTheNamesItCovers(t *testing.T) {
 	if err := RemoveImport(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got := pick(t, p, "nas.example.com"); !isDefault(got) {
+	if got := pickHTTPS(t, p, "nas.example.com"); !isDefault(got) {
 		t.Fatalf("removed, the import must no longer be served: %v", got)
 	}
 	if p.ImportedCovers("nas.example.com", time.Now()) {
@@ -309,10 +327,10 @@ func TestTheShareCertificateWinsOverAnImportedWildcard(t *testing.T) {
 	p := newPicker(t, dir)
 	importFor(t, dir, server(t, nil, "*.mybox.box.example.org", "nas.example.com"))
 
-	if got := pick(t, p, "jellyfin.mybox.box.example.org"); len(got) != 1 {
+	if got := pickHTTPS(t, p, "jellyfin.mybox.box.example.org"); len(got) != 1 {
 		t.Fatalf("a share name must get the share certificate: %v", got)
 	}
-	if got := pick(t, p, "nas.example.com"); len(got) != 2 {
+	if got := pickHTTPS(t, p, "nas.example.com"); len(got) != 2 {
 		t.Fatalf("a name of the import alone must get the import: %v", got)
 	}
 }
@@ -330,7 +348,7 @@ func TestAnExpiredImportIsServedButCoversNothing(t *testing.T) {
 	}
 	touch(t, ImportedPath(dir))
 
-	if got := pick(t, p, "nas.example.com"); len(got) != 1 || got[0] != "nas.example.com" {
+	if got := pickHTTPS(t, p, "nas.example.com"); len(got) != 1 || got[0] != "nas.example.com" {
 		t.Fatalf("an expired import must still be served: %v", got)
 	}
 	if p.ImportedCovers("nas.example.com", time.Now()) {
@@ -348,7 +366,7 @@ func TestAHandshakeByAddressGetsTheImport(t *testing.T) {
 	p := newPicker(t, dir)
 	importFor(t, dir, server(t, nil, "nas.example.com", "127.0.0.1"))
 
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", p.Config())
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", p.HTTPSConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

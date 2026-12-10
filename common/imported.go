@@ -3,6 +3,9 @@ package common
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -80,9 +83,18 @@ func ParseImport(chainPEM, keyPEM string, now time.Time) ([]byte, CertInfo, erro
 	}
 
 	for i := 0; i+1 < len(certs); i++ {
-		if certs[i].CheckSignatureFrom(certs[i+1]) != nil {
+		err := certs[i].CheckSignatureFrom(certs[i+1])
+		switch {
+		case err == nil:
+		case !bytes.Equal(certs[i].RawIssuer, certs[i+1].RawSubject):
 			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d was not signed by certificate %d: put the server certificate first, then each issuer in turn", i+1, i+2))
+		default: // the right issuer, which cannot sign it (not a CA, or an algorithm refused): Go's reason holds no key
+			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d does not check against its issuer, certificate %d: %v", i+1, i+2, err))
 		}
+	}
+
+	if !browsersTake(key) {
+		return nil, CertInfo{}, ImportError("browsers take RSA keys and ECDSA keys on P-256, P-384 or P-521 only")
 	}
 
 	leaf := certs[0]
@@ -160,6 +172,18 @@ func parseKey(keyPEM string) (crypto.Signer, error) {
 	}
 
 	return signer, nil
+}
+
+// browsersTake is a key of a kind browsers accept for a web server: Ed25519 or P-224 parse, but no browser takes them.
+func browsersTake(key crypto.Signer) bool {
+	switch k := key.(type) {
+	case *rsa.PrivateKey:
+		return k.N.BitLen() >= 2048
+	case *ecdsa.PrivateKey:
+		return k.Curve == elliptic.P256() || k.Curve == elliptic.P384() || k.Curve == elliptic.P521()
+	}
+
+	return false
 }
 
 // forWebServer is a certificate with no extended key usage, or one that allows server authentication.
@@ -240,10 +264,14 @@ func ReadImport(dir string, now time.Time) (*CertInfo, error) {
 	return &info, nil
 }
 
-// RemoveImport deletes the imported certificate in dir; none is not an error.
+// RemoveImport deletes the imported certificate in dir, and a temporary file an interrupted
+// SaveImport left; none is not an error.
 func RemoveImport(dir string) error {
-	if err := os.Remove(ImportedPath(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ImportedDir, ".import-*"))
+	for _, path := range append(leftovers, ImportedPath(dir)) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 
 	return nil

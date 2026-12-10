@@ -127,19 +127,25 @@ func setup() {
 		panic(err)
 	}
 
-	_state.OnGatewayPortChange(func(port string) error {
-		config.Set(common.ConfigKeyGatewayPort, port)
+	// the management API changes these from concurrent requests; viper is not safe for that
+	var configMu sync.Mutex
+	save := func(key string, value any) error {
+		configMu.Lock()
+		defer configMu.Unlock()
+		config.Set(key, value)
 		return config.WriteConfig()
+	}
+
+	_state.OnGatewayPortChange(func(port string) error {
+		return save(common.ConfigKeyGatewayPort, port)
 	})
 
 	_state.OnHTTPSPortChange(func(port string) error {
-		config.Set(common.ConfigKeyGatewayHTTPSPort, port)
-		return config.WriteConfig()
+		return save(common.ConfigKeyGatewayHTTPSPort, port)
 	})
 
 	_state.OnHTTPSRedirectChange(func(on bool) error {
-		config.Set(common.ConfigKeyGatewayHTTPSRedirect, on)
-		return config.WriteConfig()
+		return save(common.ConfigKeyGatewayHTTPSRedirect, on)
 	})
 }
 
@@ -200,7 +206,7 @@ func main() {
 		fx.Provide(func() *service.State { return _state }),
 		fx.Provide(func(state *service.State) (*service.Management, error) {
 			m := service.NewManagementService(state)
-			m.TLSDir = _tlsDir
+			m.TLSDir, m.TLSFromConfig = _tlsDir, _gatewayTLS.Enabled()
 
 			var err error
 			m.Guard, err = guard.New(state.GetRuntimePath(), _dataPath, _geoPath, time.Now)
@@ -603,7 +609,7 @@ func reloadHTTPS(port string, route *http.ServeMux) error {
 
 	certFile, keyFile := pair.CertFile, pair.KeyFile
 	if _picker != nil {
-		server.TLSConfig, certFile, keyFile = _picker.Config(), "", ""
+		server.TLSConfig, certFile, keyFile = _picker.HTTPSConfig(), "", ""
 	}
 
 	go func() {

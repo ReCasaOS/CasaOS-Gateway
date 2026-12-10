@@ -14,8 +14,9 @@ import (
 const ShareCertFile, ShareKeyFile = "share.crt", "share.key"
 
 // CertPicker serves the share certificate when the client asks for a name it
-// covers, then the certificate the owner imported (ImportedPath) for the names
-// it covers, and the gateway's usual certificate otherwise.
+// covers, and the gateway's usual certificate otherwise. On the HTTPS port
+// (HTTPSConfig), the certificate the owner imported (ImportedPath) comes in
+// between, for the names it covers.
 //
 // The share certificate is obtained by the core (ACME DNS-01 through the relay)
 // and dropped here; the gateway only serves it. It is re-read when the file's
@@ -92,32 +93,43 @@ func NewCertPicker(def TLSConfig, dir string) (*CertPicker, error) {
 }
 
 // GetCertificate is the share certificate when it exists and covers the server
-// name of the hello, else the imported one when it covers that name, else the
-// default one. A browser sends no name for an address: the imported certificate
-// is then served when it covers the address the client connected to. An expired
-// imported certificate is still served, so the browser says why. It never fails:
-// a pair that cannot be read must not take the dashboard down with it.
+// name of the hello, else the default one. It never fails: a share pair that
+// cannot be read must not take the dashboard down with it.
 func (p *CertPicker) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return p.pick(hello, false), nil
+}
+
+// GetHTTPSCertificate is GetCertificate with the imported certificate in between,
+// for the names it covers. A browser sends no name for an address: the imported
+// certificate is then served when it covers the address the client connected
+// to. An expired imported certificate is still served, so the browser says why.
+func (p *CertPicker) GetHTTPSCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return p.pick(hello, true), nil
+}
+
+func (p *CertPicker) pick(hello *tls.ClientHelloInfo, withImport bool) *tls.Certificate {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	_ = p.share.read()
-	_ = p.imported.read()
 	_ = p.def.read() // sticky: a failure keeps the pair loaded at start or since
 
 	name := hello.ServerName
 	if p.share.cert != nil && name != "" && p.share.leaf.VerifyHostname(name) == nil {
-		return p.share.cert, nil
+		return p.share.cert
 	}
 
-	if name == "" && hello.Conn != nil {
-		name, _, _ = net.SplitHostPort(hello.Conn.LocalAddr().String())
-	}
-	if p.imported.cert != nil && name != "" && p.imported.leaf.VerifyHostname(name) == nil {
-		return p.imported.cert, nil
+	if withImport {
+		_ = p.imported.read()
+		if name == "" && hello.Conn != nil {
+			name, _, _ = net.SplitHostPort(hello.Conn.LocalAddr().String())
+		}
+		if p.imported.cert != nil && name != "" && p.imported.leaf.VerifyHostname(name) == nil {
+			return p.imported.cert
+		}
 	}
 
-	return p.def.cert, nil
+	return p.def.cert
 }
 
 // ImportedCovers reports an imported certificate, valid at now, that covers host.
@@ -131,7 +143,14 @@ func (p *CertPicker) ImportedCovers(host string, now time.Time) bool {
 	return leaf != nil && !now.Before(leaf.NotBefore) && !now.After(leaf.NotAfter) && leaf.VerifyHostname(host) == nil
 }
 
-// Config is the TLS configuration of a listener that picks by name.
+// Config is the TLS configuration of a listener that picks by name: the share
+// listener, and the public port when gateway.ini gives it a certificate.
 func (p *CertPicker) Config() *tls.Config {
 	return &tls.Config{GetCertificate: p.GetCertificate, MinVersion: tls.VersionTLS12}
+}
+
+// HTTPSConfig is the TLS configuration of the HTTPS port, the one listener that
+// serves the imported certificate.
+func (p *CertPicker) HTTPSConfig() *tls.Config {
+	return &tls.Config{GetCertificate: p.GetHTTPSCertificate, MinVersion: tls.VersionTLS12}
 }

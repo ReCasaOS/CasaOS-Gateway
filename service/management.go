@@ -35,8 +35,9 @@ type Management struct {
 	State *State
 	Guard *guard.Guard // set by whoever builds the service; the routes need it
 
-	TLSDir string             // the gateway's certificates; the owner's own is imported there
-	Picker *common.CertPicker // set once the gateway's listeners have one; nil before, or when it could not be built
+	TLSDir        string             // the gateway's certificates; the owner's own is imported there
+	TLSFromConfig bool               // gateway.ini gives the public port its certificate: no HTTPS port, nothing imported is served
+	Picker        *common.CertPicker // set once the gateway's listeners have one; nil before, or when it could not be built
 }
 
 func NewManagementService(state *State) *Management {

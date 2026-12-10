@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +29,14 @@ func serverPair(t *testing.T, notBefore, notAfter time.Time, names ...string) (c
 	assert.NilError(t, err)
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), NotBefore: notBefore, NotAfter: notAfter,
-		DNSNames: names, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	for _, name := range names {
+		if ip := net.ParseIP(name); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, name)
+		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
 	assert.NilError(t, err)
@@ -159,6 +167,13 @@ func TestTheRedirectNeedsACertificateAndTheHTTPSPort(t *testing.T) {
 	assert.Assert(t, !env.mgmt.State.GetHTTPSRedirect())
 
 	env.mgmt.State.SetHTTPSServed("443")
+	w = env.do(t, http.MethodPut, "/v1/gateway/httpsredirect", owner, on)
+	assert.Equal(t, w.Code, http.StatusBadRequest, "no certificate picker: nothing would be redirected")
+
+	def, err := common.SelfSigned(t.TempDir())
+	assert.NilError(t, err)
+	env.mgmt.Picker, err = common.NewCertPicker(def, env.mgmt.TLSDir)
+	assert.NilError(t, err)
 	assert.Equal(t, env.do(t, http.MethodPut, "/v1/gateway/httpsredirect", owner, map[string]string{}).Code, http.StatusBadRequest, "enabled is required")
 	assert.Equal(t, env.do(t, http.MethodPut, "/v1/gateway/httpsredirect", owner, on).Code, http.StatusOK)
 	assert.Assert(t, strings.Contains(env.do(t, http.MethodGet, "/v1/gateway/httpsredirect", owner, nil).Body.String(), `"data":true`))
@@ -168,13 +183,28 @@ func TestTheRedirectNeedsACertificateAndTheHTTPSPort(t *testing.T) {
 	assert.Assert(t, !env.mgmt.State.GetHTTPSRedirect())
 }
 
+// When gateway.ini gives the public port its certificate, there is no HTTPS port: nothing imported would be served.
+func TestNoImportWhenGatewayIniGivesTheCertificate(t *testing.T) {
+	env := newCertEnv(t)
+	env.mgmt.TLSFromConfig = true
+	owner := env.token(t, 1)
+	cert, key := validPair(t, "nas.example.com")
+
+	w := env.do(t, http.MethodPut, "/v1/gateway/certificate", owner, map[string]string{"certificate": cert, "key": key})
+	assert.Equal(t, w.Code, http.StatusBadRequest)
+	assert.Assert(t, strings.Contains(w.Body.String(), "gateway.ini"), w.Body.String())
+	w = env.do(t, http.MethodPut, "/v1/gateway/httpsredirect", owner, map[string]bool{"enabled": true})
+	assert.Assert(t, w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "gateway.ini"), w.Body.String())
+	assert.Equal(t, env.do(t, http.MethodPut, "/v1/gateway/httpsredirect", owner, map[string]bool{"enabled": false}).Code, http.StatusOK)
+}
+
 // redirectEnv is a box with an imported certificate for nas.example.com, HTTPS served on 443 and
 // the redirect on: only browsers opening the dashboard by that name are sent to HTTPS.
 func redirectEnv(t *testing.T, notBefore, notAfter time.Time) (*readOnlyEnv, http.Handler) {
 	t.Helper()
 	env := newReadOnlyEnv(t)
 	dir := t.TempDir()
-	cert, key := serverPair(t, notBefore, notAfter, "nas.example.com")
+	cert, key := serverPair(t, notBefore, notAfter, "nas.example.com", "2001:db8::5")
 	assert.NilError(t, os.MkdirAll(filepath.Join(dir, common.ImportedDir), 0o700))
 	assert.NilError(t, os.WriteFile(common.ImportedPath(dir), []byte(cert+key), 0o600))
 
@@ -210,9 +240,14 @@ func TestBrowsersAreSentToHTTPSByACoveredName(t *testing.T) {
 	w = plain(h, http.MethodHead, "http://NAS.example.com:80/index.html?a=b", nil)
 	assert.Equal(t, w.Header().Get("Location"), "https://NAS.example.com/index.html?a=b")
 
+	w = plain(h, http.MethodGet, "http://[2001:db8::5]/", nil)
+	assert.Equal(t, w.Header().Get("Location"), "https://[2001:db8::5]/")
+
 	env.mgmt.State.SetHTTPSServed("8443")
 	w = plain(h, http.MethodGet, "http://nas.example.com/", nil)
 	assert.Equal(t, w.Header().Get("Location"), "https://nas.example.com:8443/")
+	w = plain(h, http.MethodGet, "http://[2001:db8::5]:80/", nil)
+	assert.Equal(t, w.Header().Get("Location"), "https://[2001:db8::5]:8443/")
 }
 
 func TestTheRedirectLeavesEverythingElseOnHTTP(t *testing.T) {
@@ -231,6 +266,8 @@ func TestTheRedirectLeavesEverythingElseOnHTTP(t *testing.T) {
 		{"a service of the box on loopback", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.RemoteAddr = "127.0.0.1:40000" }},
 		{"a service of the box on IPv6 loopback", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.RemoteAddr = "[::1]:40000" }},
 		{"a proxy that speaks HTTPS", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https") }},
+		{"proxies that spoke HTTPS first", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https, http") }},
+		{"a proxy that says Forwarded", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.Header.Set("Forwarded", "for=192.168.1.20;proto=https") }},
 		{"the HTTPS port itself", http.MethodGet, "http://nas.example.com/", func(r *http.Request) { r.TLS = &tls.ConnectionState{} }},
 	} {
 		w := plain(h, tc.method, tc.target, tc.edit)

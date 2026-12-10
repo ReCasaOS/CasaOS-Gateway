@@ -328,6 +328,8 @@ func (m *ManagementRoute) ownerOnly(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
+const errTLSFromConfig = "the public port serves HTTPS with the certificate of gateway.ini (TLSCert, TLSKey): change it there"
+
 // getCertificate is the imported certificate (names, issuer, end date, expired), or null. Never the key.
 func (m *ManagementRoute) getCertificate(ctx echo.Context) error {
 	info, err := common.ReadImport(m.management.TLSDir, time.Now())
@@ -348,6 +350,10 @@ func (m *ManagementRoute) putCertificate(ctx echo.Context) error {
 	}
 	if err := ctx.Bind(&body); err != nil { // its text may quote the body: not sent back
 		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "a certificate and its private key are required, as PEM text"})
+	}
+
+	if m.management.TLSFromConfig {
+		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: errTLSFromConfig})
 	}
 
 	pair, info, err := common.ParseImport(body.Certificate, body.Key, time.Now())
@@ -403,7 +409,10 @@ func (m *ManagementRoute) putHTTPSRedirect(ctx echo.Context) error {
 	}
 
 	if *body.Enabled {
-		if m.management.State.GetHTTPSServed() == "" {
+		if m.management.TLSFromConfig {
+			return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: errTLSFromConfig})
+		}
+		if m.management.State.GetHTTPSServed() == "" || m.management.Picker == nil {
 			return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "HTTPS is not served on a port of its own: turn the HTTPS port on first"})
 		}
 		info, err := common.ReadImport(m.management.TLSDir, time.Now())

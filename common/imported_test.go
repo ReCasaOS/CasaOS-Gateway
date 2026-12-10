@@ -2,6 +2,7 @@ package common
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -129,8 +130,15 @@ func TestImportsAServerCertificateAndItsChain(t *testing.T) {
 		t.Fatalf("read back: %+v %v", got, err)
 	}
 
+	leftover := filepath.Join(dir, ImportedDir, ".import-123") // an import cut short before its rename
+	if err := os.WriteFile(leftover, pair, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := RemoveImport(dir); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("a copy of the key was left behind: %v", err)
 	}
 	if got, err := ReadImport(dir, time.Now()); got != nil || err != nil {
 		t.Fatalf("removed, yet read: %+v %v", got, err)
@@ -174,6 +182,23 @@ func TestImportRefusals(t *testing.T) {
 	nameless := issue(t, x509.Certificate{Subject: pkix.Name{CommonName: "nas.example.com"}}, &inter)
 	client := issue(t, x509.Certificate{DNSNames: []string{"nas.example.com"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, &inter)
 
+	// the issuer's name, but not a CA: it cannot sign
+	notCA := issue(t, x509.Certificate{Subject: pkix.Name{CommonName: "Intermediate"}, BasicConstraintsValid: true}, &root)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edDER, err := x509.MarshalPKCS8PrivateKey(edKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed25519PEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edDER}))
+	rsaSmall, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaSmallPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaSmall)}))
+
 	keyBlock, _ := pem.Decode([]byte(leaf.keyPEM(t)))
 	legacyEncrypted := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-128-CBC,00"}, Bytes: keyBlock.Bytes}))
 	pkcs8Encrypted := string(pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: keyBlock.Bytes}))
@@ -193,6 +218,9 @@ func TestImportRefusals(t *testing.T) {
 		{"the key of another certificate", leaf.certPEM(), other.keyPEM(t), "does not belong"},
 		{"the chain in reverse", root.certPEM() + inter.certPEM() + leaf.certPEM(), leaf.keyPEM(t), "was not signed by"},
 		{"an issuer missing in the middle", leaf.certPEM() + root.certPEM(), leaf.keyPEM(t), "was not signed by"},
+		{"an issuer that cannot sign", leaf.certPEM() + notCA.certPEM(), leaf.keyPEM(t), "does not check against its issuer"},
+		{"an Ed25519 key", leaf.certPEM(), ed25519PEM, "browsers take"},
+		{"a short RSA key", leaf.certPEM(), rsaSmallPEM, "browsers take"},
 		{"expired", expired.certPEM(), expired.keyPEM(t), "expired on"},
 		{"not valid yet", early.certPEM(), early.keyPEM(t), "not valid before"},
 		{"no subject alternative name", nameless.certPEM(), nameless.keyPEM(t), "names no domain"},

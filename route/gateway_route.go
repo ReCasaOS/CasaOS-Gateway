@@ -160,8 +160,7 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 	m := g.management
 	port := m.State.GetHTTPSServed()
-	if r.TLS != nil || !m.State.GetHTTPSRedirect() || port == "" || m.Picker == nil ||
-		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+	if r.TLS != nil || !m.State.GetHTTPSRedirect() || port == "" || m.Picker == nil || behindHTTPS(r) ||
 		!g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
 		return "", false
 	}
@@ -173,6 +172,8 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // an IPv6 address on port 80
 	}
 	if !m.Picker.ImportedCovers(host, time.Now()) {
 		return "", false
@@ -185,4 +186,10 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 	}
 
 	return "https://" + host + r.URL.RequestURI(), true
+}
+
+// behindHTTPS is a request a proxy in front received over HTTPS, as it says in X-Forwarded-Proto
+// (one value or a list) or Forwarded: sending it to HTTPS again would loop.
+func behindHTTPS(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(r.Header.Get("X-Forwarded-Proto")+" "+r.Header.Get("Forwarded")), "https")
 }
