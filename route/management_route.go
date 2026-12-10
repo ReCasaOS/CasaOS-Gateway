@@ -108,10 +108,10 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			func(ctx echo.Context) error {
 				var route *model.Route
 				err := ctx.Bind(&route)
-				if err != nil {
+				if err != nil || route == nil {
 					return ctx.JSON(http.StatusBadRequest, model.Result{
 						Success: common_err.CLIENT_ERROR,
-						Message: err.Error(),
+						Message: "a path and a target are required",
 					})
 				}
 

@@ -50,7 +50,7 @@ func TestManagementCallsRefuseOtherAccounts(t *testing.T) {
 	}{
 		{"no token", "", http.StatusUnauthorized},
 		{"an account of role user", env.token(t, userID), http.StatusForbidden},
-		{"an account that is gone", env.token(t, 4), http.StatusUnauthorized},
+		{"an account that is gone", env.token(t, goneID), http.StatusUnauthorized},
 	} {
 		for _, call := range ownerCalls {
 			w := env.do(t, call.method, call.path, tc.auth, call.body)
@@ -89,13 +89,19 @@ func TestManagementCallsLetTheOwnerAndServicesThrough(t *testing.T) {
 			found = found || r.Path == "/v1/owner-test"
 		}
 		assert.Assert(t, found, "%s: the route is registered", who)
+		assert.Equal(t, len(env.mgmt.GetHosts()), 0, "%s: the host is set, then removed", who)
 		assert.Equal(t, env.mgmt.GetGatewayPort(), "8080", who)
 		assert.Assert(t, env.mgmt.Guard.Status().Configured, who)
 	}
 }
 
-func TestChangePortWithoutABody(t *testing.T) {
+func TestWritesWithoutABody(t *testing.T) {
 	env := newOwnerEnv(t)
-	w := env.do(t, http.MethodPut, "/v1/gateway/port", env.internal(t), nil)
-	assert.Equal(t, w.Code, http.StatusBadRequest)
+	for _, call := range []struct{ method, path string }{
+		{http.MethodPut, "/v1/gateway/port"},
+		{http.MethodPost, "/v1/gateway/routes"},
+	} {
+		w := env.do(t, call.method, call.path, env.internal(t), nil)
+		assert.Equal(t, w.Code, http.StatusBadRequest, "%s %s", call.method, call.path)
+	}
 }
