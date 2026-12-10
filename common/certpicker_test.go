@@ -333,6 +333,34 @@ func TestTheShareCertificateWinsOverAnImportedWildcard(t *testing.T) {
 	if got := pickHTTPS(t, p, "nas.example.com"); len(got) != 2 {
 		t.Fatalf("a name of the import alone must get the import: %v", got)
 	}
+	// the redirect follows what the HTTPS port serves
+	if p.ImportedCovers("jellyfin.mybox.box.example.org", time.Now()) || !p.ImportedCovers("nas.example.com", time.Now()) {
+		t.Fatal("a share name is served the share certificate, not the import")
+	}
+}
+
+// An issuer that ends before the server certificate ends the chain: the redirect stops with it.
+func TestAnImportEndsWithItsIssuer(t *testing.T) {
+	dir := t.TempDir()
+	p := newPicker(t, dir)
+	root := ca(t, "Home Root", nil)
+	short := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Short Intermediate"}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign, NotAfter: time.Now().Add(10 * 24 * time.Hour),
+	}, &root)
+	leaf := server(t, &short, "nas.example.com")
+	pair, _, err := ParseImport(leaf.certPEM()+short.certPEM(), leaf.keyPEM(t), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveImport(dir, pair); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, ImportedPath(dir))
+
+	if !p.ImportedCovers("nas.example.com", time.Now()) || p.ImportedCovers("nas.example.com", time.Now().Add(11*24*time.Hour)) {
+		t.Fatal("the import covers its name until its issuer ends, not after")
+	}
 }
 
 // An expired import is still served, so the browser says why, but it no longer counts for the redirect.

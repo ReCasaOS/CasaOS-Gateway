@@ -75,6 +75,31 @@ func LoadConfig() (*viper.Viper, error) {
 	return config, nil
 }
 
+// SaveConfig sets key to value and writes config's file in one rename, so a full disk leaves the
+// old file whole. On failure the old value stays, in memory as on disk. Callers serialize calls.
+func SaveConfig(config *viper.Viper, key string, value any) error {
+	old := config.Get(key)
+	config.Set(key, value)
+
+	path := config.ConfigFileUsed()
+	tmp := filepath.Join(filepath.Dir(path), "."+GatewayName+"-new."+GatewayConfigType)
+	err := config.WriteConfigAs(tmp) // synced
+	if err == nil {
+		if info, serr := os.Stat(path); serr == nil {
+			err = os.Chmod(tmp, info.Mode().Perm())
+		}
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		config.Set(key, old)
+	}
+
+	return err
+}
+
 func GatewayConfigFilePath() string {
 	if p, ok := os.LookupEnv("CASAOS_CONFIG_PATH"); ok && p != "" {
 		return filepath.Join(p, GatewayName+"."+GatewayConfigType)

@@ -37,9 +37,10 @@ type watchedPair struct {
 	certPath, keyPath string
 	sticky            bool // keep the last pair when the files are gone
 
-	cert *tls.Certificate
-	leaf *x509.Certificate
-	mod  time.Time
+	cert        *tls.Certificate
+	leaf        *x509.Certificate
+	from, until time.Time // when the chain can be served: see Validity
+	mod         time.Time
 
 	failed time.Time // newest mtime of the pair that did not load: not parsed again until it changes
 }
@@ -66,11 +67,23 @@ func (w *watchedPair) read() error {
 		return nil
 	}
 
-	cert, err := tls.LoadX509KeyPair(w.certPath, w.keyPath)
+	var cert tls.Certificate
+	if w.certPath == w.keyPath { // one file, read once: an import renamed in between two reads would mix two pairs
+		var raw []byte
+		if raw, err = os.ReadFile(w.certPath); err == nil {
+			cert, err = tls.X509KeyPair(raw, raw)
+		}
+	} else {
+		cert, err = tls.LoadX509KeyPair(w.certPath, w.keyPath)
+	}
 	if err == nil {
-		var leaf *x509.Certificate
-		if leaf, err = x509.ParseCertificate(cert.Certificate[0]); err == nil {
-			w.cert, w.leaf, w.mod = &cert, leaf, info.ModTime()
+		chain := make([]*x509.Certificate, len(cert.Certificate))
+		for i := 0; err == nil && i < len(chain); i++ {
+			chain[i], err = x509.ParseCertificate(cert.Certificate[i])
+		}
+		if err == nil {
+			w.cert, w.leaf, w.mod = &cert, chain[0], info.ModTime()
+			w.from, w.until = Validity(chain)
 			return nil
 		}
 	}
@@ -132,15 +145,21 @@ func (p *CertPicker) pick(hello *tls.ClientHelloInfo, withImport bool) *tls.Cert
 	return p.def.cert
 }
 
-// ImportedCovers reports an imported certificate, valid at now, that covers host.
+// ImportedCovers reports that the HTTPS port serves the imported certificate for host, and that
+// its chain is valid at now. The share certificate comes first for the names it covers.
 func (p *CertPicker) ImportedCovers(host string, now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	_ = p.imported.read()
-	leaf := p.imported.leaf
+	_ = p.share.read()
+	if p.share.cert != nil && p.share.leaf.VerifyHostname(host) == nil {
+		return false
+	}
 
-	return leaf != nil && !now.Before(leaf.NotBefore) && !now.After(leaf.NotAfter) && leaf.VerifyHostname(host) == nil
+	_ = p.imported.read()
+	w := p.imported
+
+	return w.leaf != nil && !now.Before(w.from) && !now.After(w.until) && w.leaf.VerifyHostname(host) == nil
 }
 
 // Config is the TLS configuration of a listener that picks by name: the share

@@ -132,8 +132,7 @@ func setup() {
 	save := func(key string, value any) error {
 		configMu.Lock()
 		defer configMu.Unlock()
-		config.Set(key, value)
-		return config.WriteConfig()
+		return common.SaveConfig(config, key, value)
 	}
 
 	_state.OnGatewayPortChange(func(port string) error {

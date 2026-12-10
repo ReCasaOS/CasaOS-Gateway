@@ -240,6 +240,11 @@ func TestBrowsersAreSentToHTTPSByACoveredName(t *testing.T) {
 	w = plain(h, http.MethodHead, "http://NAS.example.com:80/index.html?a=b", nil)
 	assert.Equal(t, w.Header().Get("Location"), "https://NAS.example.com/index.html?a=b")
 
+	w = plain(h, http.MethodGet, "http://nas.example.com/", func(r *http.Request) {
+		r.Header.Set("Forwarded", "for=192.168.1.20;host=https.example.com;proto=http") // https in a name only
+	})
+	assert.Equal(t, w.Code, http.StatusTemporaryRedirect)
+
 	w = plain(h, http.MethodGet, "http://[2001:db8::5]/", nil)
 	assert.Equal(t, w.Header().Get("Location"), "https://[2001:db8::5]/")
 

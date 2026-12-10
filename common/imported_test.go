@@ -91,6 +91,45 @@ func server(t *testing.T, parent *issued, names ...string) issued {
 	return issue(t, template, parent)
 }
 
+// An issuer can end before the certificate it signed: the chain ends with it. A root's dates do
+// not count, browsers check their own copy.
+func TestAnIssuerEndsTheChain(t *testing.T) {
+	now := time.Now()
+	oldRoot := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Old Root"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(-time.Hour),
+	}, nil)
+	short := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Short Intermediate"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		NotAfter: now.Add(10 * 24 * time.Hour),
+	}, &oldRoot)
+	leaf := server(t, &short, "nas.example.com")
+
+	pair, info, err := ParseImport(leaf.certPEM()+short.certPEM()+oldRoot.certPEM(), leaf.keyPEM(t), now)
+	if err != nil {
+		t.Fatalf("an expired root sent along must not count: %v", err)
+	}
+	if !info.NotAfter.Equal(short.cert.NotAfter) {
+		t.Fatalf("the chain ends with its issuer: %v, want %v", info.NotAfter, short.cert.NotAfter)
+	}
+	dir := t.TempDir()
+	if err := SaveImport(dir, pair); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadImport(dir, now.Add(11*24*time.Hour)); err != nil || got == nil || !got.Expired || !got.NotAfter.Equal(short.cert.NotAfter) {
+		t.Fatalf("read back, the chain is over when its issuer is: %+v %v", got, err)
+	}
+
+	gone := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Gone Intermediate"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(-time.Hour),
+	}, &oldRoot)
+	leaf = server(t, &gone, "nas.example.com")
+	if _, _, err := ParseImport(leaf.certPEM()+gone.certPEM(), leaf.keyPEM(t), now); err == nil || !strings.Contains(err.Error(), "certificate 2 of the chain, an issuer, is valid from") {
+		t.Fatalf("an expired intermediate must be refused: %v", err)
+	}
+}
+
 func TestImportsAServerCertificateAndItsChain(t *testing.T) {
 	root := ca(t, "Home Root", nil)
 	inter := ca(t, "Home Intermediate", &root)

@@ -1,6 +1,9 @@
 package service
 
-import "sync/atomic"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 type State struct {
 	gatewayPort         string
@@ -11,6 +14,7 @@ type State struct {
 
 	// read by every plain request (the redirect to HTTPS), written by the management API
 	httpsRedirect         atomic.Bool
+	httpsRedirectMu       sync.Mutex // one change at a time: what is saved is what is served
 	onHTTPSRedirectChange []func(bool) error
 	httpsServed           atomic.Value // string: the port HTTPS listens on now, "" for none
 
@@ -60,6 +64,9 @@ func (c *State) GetHTTPSPort() string {
 // SetHTTPSRedirect turns the redirect of browsers to HTTPS on or off, once every func registered
 // with OnHTTPSRedirectChange has taken it.
 func (c *State) SetHTTPSRedirect(on bool) error {
+	c.httpsRedirectMu.Lock()
+	defer c.httpsRedirectMu.Unlock()
+
 	for i := len(c.onHTTPSRedirectChange) - 1; i >= 0; i-- {
 		if err := c.onHTTPSRedirectChange[i](on); err != nil {
 			return err

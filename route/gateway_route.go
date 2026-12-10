@@ -191,5 +191,21 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 // behindHTTPS is a request a proxy in front received over HTTPS, as it says in X-Forwarded-Proto
 // (one value or a list) or Forwarded: sending it to HTTPS again would loop.
 func behindHTTPS(r *http.Request) bool {
-	return strings.Contains(strings.ToLower(r.Header.Get("X-Forwarded-Proto")+" "+r.Header.Get("Forwarded")), "https")
+	for _, header := range r.Header.Values("X-Forwarded-Proto") { // "https" or a list, one per proxy
+		for _, proto := range strings.Split(header, ",") {
+			if strings.EqualFold(strings.TrimSpace(proto), "https") {
+				return true
+			}
+		}
+	}
+	for _, header := range r.Header.Values("Forwarded") { // for=...;proto=https, one element per proxy
+		for _, param := range strings.FieldsFunc(header, func(c rune) bool { return c == ',' || c == ';' }) {
+			k, v, _ := strings.Cut(strings.TrimSpace(param), "=")
+			if strings.EqualFold(k, "proto") && strings.EqualFold(strings.Trim(v, `"`), "https") {
+				return true
+			}
+		}
+	}
+
+	return false
 }

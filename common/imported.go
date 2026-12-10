@@ -107,6 +107,12 @@ func ParseImport(chainPEM, keyPEM string, now time.Time) ([]byte, CertInfo, erro
 	if now.After(leaf.NotAfter) {
 		return nil, CertInfo{}, ImportError("the certificate expired on " + leaf.NotAfter.UTC().Format(time.DateOnly))
 	}
+	for i, c := range certs[1:] {
+		if !selfSigned(c) && (now.Before(c.NotBefore) || now.After(c.NotAfter)) {
+			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d of the chain, an issuer, is valid from %s to %s only: get the current chain from your certificate authority",
+				i+2, c.NotBefore.UTC().Format(time.DateOnly), c.NotAfter.UTC().Format(time.DateOnly)))
+		}
+	}
 	if len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 {
 		return nil, CertInfo{}, ImportError("the certificate names no domain or address (subject alternative name)")
 	}
@@ -129,7 +135,7 @@ func ParseImport(chainPEM, keyPEM string, now time.Time) ([]byte, CertInfo, erro
 		return nil, CertInfo{}, ImportError("the certificate and the private key do not load together")
 	}
 
-	return out.Bytes(), infoOf(leaf, now), nil
+	return out.Bytes(), infoOf(certs, now), nil
 }
 
 // parseKey reads the one private key of keyPEM, unencrypted, in PKCS#8, PKCS#1 or SEC 1.
@@ -200,7 +206,33 @@ func forWebServer(c *x509.Certificate) bool {
 	return false
 }
 
-func infoOf(leaf *x509.Certificate, now time.Time) CertInfo {
+// selfSigned is a root: browsers check their own copy, so its dates in a chain do not count.
+func selfSigned(c *x509.Certificate) bool { return bytes.Equal(c.RawIssuer, c.RawSubject) }
+
+// Validity is when chain, the server certificate first, can be served: the server certificate and
+// every issuer sent with it must be valid, except a root. An issuer can expire before the
+// certificate it signed.
+func Validity(chain []*x509.Certificate) (from, until time.Time) {
+	from, until = chain[0].NotBefore, chain[0].NotAfter
+	for _, c := range chain[1:] {
+		if selfSigned(c) {
+			continue
+		}
+		if c.NotBefore.After(from) {
+			from = c.NotBefore
+		}
+		if c.NotAfter.Before(until) {
+			until = c.NotAfter
+		}
+	}
+
+	return from, until
+}
+
+// infoOf describes chain; its end date is the chain's, the server certificate's or an issuer's.
+func infoOf(chain []*x509.Certificate, now time.Time) CertInfo {
+	leaf := chain[0]
+	_, until := Validity(chain)
 	names := append([]string{}, leaf.DNSNames...)
 	for _, ip := range leaf.IPAddresses {
 		names = append(names, ip.String())
@@ -210,7 +242,7 @@ func infoOf(leaf *x509.Certificate, now time.Time) CertInfo {
 		issuer = leaf.Issuer.String()
 	}
 
-	return CertInfo{Names: names, Issuer: issuer, NotAfter: leaf.NotAfter.UTC(), Expired: now.After(leaf.NotAfter)}
+	return CertInfo{Names: names, Issuer: issuer, NotAfter: until.UTC(), Expired: now.After(until)}
 }
 
 // SaveImport writes the file ParseImport made into dir, readable by root alone, in one rename: the
@@ -250,16 +282,19 @@ func ReadImport(dir string, now time.Time) (*CertInfo, error) {
 		return nil, err
 	}
 
-	block, _ := pem.Decode(raw) // SaveImport put the server certificate first
-	if block == nil || block.Type != "CERTIFICATE" {
+	var chain []*x509.Certificate // SaveImport put the server certificate first, its issuers, then the key
+	for block, rest := pem.Decode(raw); block != nil && block.Type == "CERTIFICATE"; block, rest = pem.Decode(rest) {
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, c)
+	}
+	if len(chain) == 0 {
 		return nil, errors.New("the imported certificate does not read")
 	}
-	leaf, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, err
-	}
 
-	info := infoOf(leaf, now)
+	info := infoOf(chain, now)
 
 	return &info, nil
 }

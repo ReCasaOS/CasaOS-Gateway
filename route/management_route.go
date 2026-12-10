@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/external"
@@ -24,6 +25,7 @@ import (
 
 type ManagementRoute struct {
 	management *service.Management
+	certMu     sync.Mutex // an import, a removal and turning the redirect on, one at a time
 }
 
 func NewManagementRoute(management *service.Management) *ManagementRoute {
@@ -356,6 +358,9 @@ func (m *ManagementRoute) putCertificate(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: errTLSFromConfig})
 	}
 
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
+
 	pair, info, err := common.ParseImport(body.Certificate, body.Key, time.Now())
 	var refused common.ImportError
 	if errors.As(err, &refused) {
@@ -377,6 +382,9 @@ func (m *ManagementRoute) putCertificate(ctx echo.Context) error {
 
 // deleteCertificate goes back to the box's own certificate, and turns the redirect off with it.
 func (m *ManagementRoute) deleteCertificate(ctx echo.Context) error {
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
+
 	if m.management.State.GetHTTPSRedirect() {
 		if err := m.management.State.SetHTTPSRedirect(false); err != nil {
 			return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
@@ -407,6 +415,9 @@ func (m *ManagementRoute) putHTTPSRedirect(ctx echo.Context) error {
 	if err := ctx.Bind(&body); err != nil || body.Enabled == nil {
 		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "enabled is required, true or false"})
 	}
+
+	m.certMu.Lock() // the certificate checked here is still there when the redirect is on
+	defer m.certMu.Unlock()
 
 	if *body.Enabled {
 		if m.management.TLSFromConfig {
