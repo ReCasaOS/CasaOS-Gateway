@@ -376,3 +376,13 @@ func TestShareListenerServesOnlyTheHostsOfTheConfig(t *testing.T) {
 	assert.Equal(t, code, http.StatusNotFound)
 	assert.DeepEqual(t, served.list(), []string{otherHost + "/a", appHost + "/b", appHost + "/d"})
 }
+
+// The gateway's own routes are never handed to an app's host: the certificate's key goes there.
+func TestTheGatewayRoutesSkipAppHosts(t *testing.T) {
+	env := newShareEnv(t, nil)
+
+	code, _ := get(t, env.pub.URL, appHost, "/v1/gateway/certificate")
+	assert.Equal(t, code, http.StatusUnauthorized, "the gateway answers, and asks for the owner")
+	_, _ = get(t, env.pub.URL, appHost, "/v1/files")
+	assert.DeepEqual(t, env.app.list(), []string{"/v1/files"})
+}

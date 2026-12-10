@@ -10,6 +10,7 @@ type State struct {
 	onGatewayPortChange []func(string) error
 
 	httpsPort         string
+	httpsPortMu       sync.Mutex // one change at a time: the port served is the port saved
 	onHTTPSPortChange []func(string) error
 
 	// read by every plain request (the redirect to HTTPS), written by the management API
@@ -46,6 +47,9 @@ func (c *State) GetGatewayPort() string {
 }
 
 func (c *State) SetHTTPSPort(port string) (err error) {
+	c.httpsPortMu.Lock()
+	defer c.httpsPortMu.Unlock()
+
 	for i := len(c.onHTTPSPortChange) - 1; i >= 0; i-- {
 		if err := c.onHTTPSPortChange[i](port); err != nil {
 			return err

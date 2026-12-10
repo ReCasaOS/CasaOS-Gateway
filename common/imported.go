@@ -112,6 +112,12 @@ func ParseImport(chainPEM, keyPEM string, now time.Time) ([]byte, CertInfo, erro
 			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d of the chain, an issuer, is valid from %s to %s only: get the current chain from your certificate authority",
 				i+2, c.NotBefore.UTC().Format(time.DateOnly), c.NotAfter.UTC().Format(time.DateOnly)))
 		}
+		if !forWebServer(c) {
+			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d of the chain, an issuer, may not issue certificates for web servers (extended key usage)", i+2))
+		}
+		if c.BasicConstraintsValid && (c.MaxPathLen > 0 || c.MaxPathLenZero) && i > c.MaxPathLen { // i issuers lie between it and the server certificate
+			return nil, CertInfo{}, ImportError(fmt.Sprintf("certificate %d of the chain, an issuer, allows %d intermediate certificates below it, the chain has %d (path length)", i+2, c.MaxPathLen, i))
+		}
 	}
 	if len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 {
 		return nil, CertInfo{}, ImportError("the certificate names no domain or address (subject alternative name)")

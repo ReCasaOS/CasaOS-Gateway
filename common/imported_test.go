@@ -142,6 +142,34 @@ func TestAnIssuerEndsTheChain(t *testing.T) {
 	}
 }
 
+// Each issuer must be allowed to issue a web server's certificate at that depth, as browsers check.
+func TestImportChecksWhatEachIssuerMayIssue(t *testing.T) {
+	root := ca(t, "Home Root", nil)
+
+	clientOnly := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Client CA"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, &root)
+	leaf := server(t, &clientOnly, "nas.example.com")
+	if _, _, err := ParseImport(leaf.certPEM()+clientOnly.certPEM()+root.certPEM(), leaf.keyPEM(t), time.Now()); err == nil || !strings.Contains(err.Error(), "certificate 2 of the chain, an issuer, may not issue") {
+		t.Fatalf("an issuer for client certificates only must be refused: %v", err)
+	}
+
+	top := issue(t, x509.Certificate{
+		Subject: pkix.Name{CommonName: "Top CA"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		MaxPathLen: 0, MaxPathLenZero: true,
+	}, &root)
+	mid := ca(t, "Mid CA", &top)
+	leaf = server(t, &mid, "nas.example.com")
+	if _, _, err := ParseImport(leaf.certPEM()+mid.certPEM()+top.certPEM()+root.certPEM(), leaf.keyPEM(t), time.Now()); err == nil || !strings.Contains(err.Error(), "certificate 3 of the chain, an issuer, allows 0 intermediate") {
+		t.Fatalf("an issuer that allows no intermediate below it must be refused: %v", err)
+	}
+	leaf = server(t, &top, "nas.example.com")
+	if _, _, err := ParseImport(leaf.certPEM()+top.certPEM()+root.certPEM(), leaf.keyPEM(t), time.Now()); err != nil {
+		t.Fatalf("it may still sign the server certificate itself: %v", err)
+	}
+}
+
 func TestImportsAServerCertificateAndItsChain(t *testing.T) {
 	root := ca(t, "Home Root", nil)
 	inter := ca(t, "Home Intermediate", &root)

@@ -117,7 +117,8 @@ func (g *GatewayRoute) codeHost(host string) bool {
 func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	gatewayMux := http.NewServeMux()
 	gatewayMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if !g.codeHost(r.Host) && g.serveHost(w, r) {
+		// the gateway's own routes (the certificate and its key) are never handed to an app's host
+		if !strings.HasPrefix(r.URL.Path, "/v1/gateway/") && !g.codeHost(r.Host) && g.serveHost(w, r) {
 			return
 		}
 
@@ -161,7 +162,7 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 	m := g.management
 	port := m.State.GetHTTPSServed()
 	if r.TLS != nil || !m.State.GetHTTPSRedirect() || port == "" || m.Picker == nil || behindHTTPS(r) ||
-		r.Header.Get("Upgrade") != "" || !g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
+		r.Header.Get("Upgrade") != "" || apiPath(r.URL.Path) || !g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
 		return "", false
 	}
 
@@ -190,6 +191,18 @@ func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
 
 // behindHTTPS is a request a proxy in front received over HTTPS, as it says in X-Forwarded-Proto
 // (one value or a list) or Forwarded: sending it to HTTPS again would loop.
+// apiPath is a path of the services' API, which no browser is sent away from, even when no service
+// has registered it yet.
+func apiPath(p string) bool {
+	for _, v := range []string{"/v1", "/v2", "/v3"} {
+		if p == v || strings.HasPrefix(p, v+"/") {
+			return true
+		}
+	}
+
+	return false
+}
+
 func behindHTTPS(r *http.Request) bool {
 	for _, header := range r.Header.Values("X-Forwarded-Proto") { // "https" or a list, one per proxy
 		for _, proto := range strings.Split(header, ",") {

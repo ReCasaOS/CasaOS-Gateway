@@ -264,6 +264,7 @@ func TestTheRedirectLeavesEverythingElseOnHTTP(t *testing.T) {
 	}{
 		{"the health check", http.MethodGet, "http://nas.example.com/ping", nil},
 		{"the API", http.MethodGet, "http://nas.example.com/v1/users/status", nil},
+		{"an API path no service has registered", http.MethodGet, "http://nas.example.com/v3/unknown", nil},
 		{"the dashboards' summary (Homarr)", http.MethodGet, "http://nas.example.com/v2/mcp/summary", func(r *http.Request) { r.Header.Set("Authorization", "Bearer mcp-token") }},
 		{"a write", http.MethodPost, "http://nas.example.com/", nil},
 		{"an address", http.MethodGet, "http://192.168.1.10/", nil},
