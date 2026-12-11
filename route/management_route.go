@@ -38,6 +38,16 @@ func NewManagementRoute(management *service.Management) *ManagementRoute {
 func (m *ManagementRoute) GetRoute() http.Handler {
 	e := echo.New()
 
+	// The caller's address is the connection's, never a header. A request the gateway proxied from
+	// its public port (it always adds X-Forwarded-For) comes from outside the box: no address.
+	direct := echo.ExtractIPDirect()
+	e.IPExtractor = func(r *http.Request) string {
+		if r.Header.Get(echo.HeaderXForwardedFor) != "" {
+			return ""
+		}
+		return direct(r)
+	}
+
 	e.Use((echo_middleware.CORSWithConfig(echo_middleware.CORSConfig{
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{echo.POST, echo.GET, echo.OPTIONS, echo.PUT, echo.DELETE},
@@ -68,6 +78,8 @@ func (m *ManagementRoute) buildV1Group(e *echo.Echo) {
 	// is a service with this boot's internal secret; the second is a person
 	// with a token. Anything else on the box used to be able to re-route the
 	// dashboard's API, or move its port, with a plain request to loopback.
+	// Every write, and the guard's data, is ownerOnly: another account's token
+	// reads the routes, the hosts and the ports, no more.
 	v1Group.Use(echojwt.WithConfig(echojwt.Config{
 		Skipper: func(c echo.Context) bool {
 			return external.IsInternalRequest(c.RealIP(), c.Request().Header.Get(echo.HeaderAuthorization), m.management.State.GetRuntimePath())
@@ -106,10 +118,19 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			func(ctx echo.Context) error {
 				var route *model.Route
 				err := ctx.Bind(&route)
-				if err != nil {
+				if err != nil || route == nil {
 					return ctx.JSON(http.StatusBadRequest, model.Result{
 						Success: common_err.CLIENT_ERROR,
-						Message: err.Error(),
+						Message: "a path and a target are required",
+					})
+				}
+
+				// the gateway's own routes (its ports, the certificate and its key) go to the
+				// gateway alone, whoever registers routes
+				if route != nil && (route.Path == "/v1/gateway" || strings.HasPrefix(route.Path, "/v1/gateway/")) {
+					return ctx.JSON(http.StatusForbidden, model.Result{
+						Success: common_err.CLIENT_ERROR,
+						Message: "/v1/gateway belongs to the gateway",
 					})
 				}
 
@@ -130,7 +151,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 				}
 
 				return ctx.NoContent(http.StatusCreated)
-			})
+			}, m.ownerOnly)
 
 		// Hosts of shared apps: one name on the box's domain to one local target.
 		v1GatewayGroup.GET("/hosts", func(ctx echo.Context) error {
@@ -162,7 +183,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			}
 
 			return ctx.NoContent(http.StatusCreated)
-		})
+		}, m.ownerOnly)
 
 		v1GatewayGroup.DELETE("/hosts/:host", func(ctx echo.Context) error {
 			if err := m.management.DeleteHost(ctx.Param("host")); err != nil {
@@ -173,16 +194,17 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			}
 
 			return ctx.NoContent(http.StatusNoContent)
-		})
+		}, m.ownerOnly)
 
-		// Protection of the shared apps: the core pushes the whole config, atomically.
+		// Protection of the shared apps: the core pushes the whole config, atomically. Its
+		// reads hold the visitors' addresses: the owner's too.
 		v1GatewayGroup.GET("/guard", func(ctx echo.Context) error {
 			if m.management.Guard == nil {
 				return ctx.NoContent(http.StatusNotFound)
 			}
 
 			return ctx.JSON(http.StatusOK, m.management.Guard.Status())
-		})
+		}, m.ownerOnly)
 
 		v1GatewayGroup.PUT("/guard", func(ctx echo.Context) error {
 			if m.management.Guard == nil {
@@ -204,7 +226,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			}
 
 			return ctx.NoContent(http.StatusNoContent)
-		})
+		}, m.ownerOnly)
 
 		v1GatewayGroup.GET("/guard/events", func(ctx echo.Context) error {
 			if m.management.Guard == nil {
@@ -214,7 +236,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			limit, _ := strconv.Atoi(ctx.QueryParam("limit"))
 
 			return ctx.JSON(http.StatusOK, m.management.Guard.Events(ctx.QueryParam("app"), ctx.QueryParam("reason"), limit))
-		})
+		}, m.ownerOnly)
 
 		v1GatewayGroup.GET("/guard/bans", func(ctx echo.Context) error {
 			if m.management.Guard == nil {
@@ -222,7 +244,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			}
 
 			return ctx.JSON(http.StatusOK, m.management.Guard.Bans())
-		})
+		}, m.ownerOnly)
 
 		v1GatewayGroup.DELETE("/guard/bans/:key", func(ctx echo.Context) error {
 			if m.management.Guard == nil {
@@ -236,7 +258,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			m.management.Guard.Unban(key)
 
 			return ctx.NoContent(http.StatusNoContent)
-		})
+		}, m.ownerOnly)
 
 		v1GatewayGroup.GET("/port", func(ctx echo.Context) error {
 			return ctx.JSON(http.StatusOK, model.Result{
@@ -290,10 +312,10 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 			func(ctx echo.Context) error {
 				var request *model.ChangePortRequest
 
-				if err := ctx.Bind(&request); err != nil {
+				if err := ctx.Bind(&request); err != nil || request == nil {
 					return ctx.JSON(http.StatusBadRequest, model.Result{
 						Success: common_err.CLIENT_ERROR,
-						Message: err.Error(),
+						Message: "a port is required",
 					})
 				}
 
@@ -308,7 +330,7 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 					Success: common_err.SUCCESS,
 					Message: common_err.GetMsg(common_err.SUCCESS),
 				})
-			})
+			}, m.ownerOnly)
 	}
 }
 
