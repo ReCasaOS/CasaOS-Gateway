@@ -70,3 +70,11 @@ func TestDomainCertificatesLiveApartBySource(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestADomainsFileStaysInItsDirectory(t *testing.T) {
+	for _, host := range []string{"../../etc/passwd", "/etc/passwd", "a/../../b"} {
+		if got := filepath.Dir(DomainCertPath("/tls", host, true)); got != filepath.Join("/tls", DomainsDir) {
+			t.Fatalf("%q lands in %s", host, got)
+		}
+	}
+}
