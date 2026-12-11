@@ -134,6 +134,15 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 					})
 				}
 
+				// the gateway's own routes (its ports, the certificate and its key) go to the
+				// gateway alone, whoever registers routes
+				if route != nil && (route.Path == "/v1/gateway" || strings.HasPrefix(route.Path, "/v1/gateway/")) {
+					return ctx.JSON(http.StatusForbidden, model.Result{
+						Success: common_err.CLIENT_ERROR,
+						Message: "/v1/gateway belongs to the gateway",
+					})
+				}
+
 				if err := m.management.CreateRoute(route); err != nil {
 					return ctx.JSON(http.StatusInternalServerError, model.Result{
 						Success: common_err.SERVICE_ERROR,
