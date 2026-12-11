@@ -6,20 +6,27 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/ReCasaOS/CasaOS-Common/model"
 	"github.com/ReCasaOS/CasaOS-Common/utils/common_err"
 	"github.com/ReCasaOS/CasaOS-Common/utils/jwt"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/ReCasaOS/CasaOS-Gateway/common"
 	"github.com/ReCasaOS/CasaOS-Gateway/pkg/guard"
 	"github.com/ReCasaOS/CasaOS-Gateway/service"
 	echojwt "github.com/labstack/echo-jwt/v4"
 	"github.com/labstack/echo/v4"
 	echo_middleware "github.com/labstack/echo/v4/middleware"
+	"go.uber.org/zap"
 )
 
 type ManagementRoute struct {
 	management *service.Management
+	certMu     sync.Mutex // an import, a removal and turning the redirect on, one at a time
 }
 
 func NewManagementRoute(management *service.Management) *ManagementRoute {
@@ -103,6 +110,15 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 					return ctx.JSON(http.StatusBadRequest, model.Result{
 						Success: common_err.CLIENT_ERROR,
 						Message: err.Error(),
+					})
+				}
+
+				// the gateway's own routes (its ports, the certificate and its key) go to the
+				// gateway alone, whoever registers routes
+				if route != nil && (route.Path == "/v1/gateway" || strings.HasPrefix(route.Path, "/v1/gateway/")) {
+					return ctx.JSON(http.StatusForbidden, model.Result{
+						Success: common_err.CLIENT_ERROR,
+						Message: "/v1/gateway belongs to the gateway",
 					})
 				}
 
@@ -261,7 +277,14 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 				Success: common_err.SUCCESS,
 				Message: common_err.GetMsg(common_err.SUCCESS),
 			})
-		})
+		}, m.ownerOnly) // moving or stopping it moves or stops the owner's redirect
+
+		// The owner's own certificate for the HTTPS port (CasaOS#176), and the redirect of browsers to it.
+		v1GatewayGroup.GET("/certificate", m.getCertificate, m.ownerOnly)
+		v1GatewayGroup.PUT("/certificate", m.putCertificate, m.ownerOnly, echo_middleware.BodyLimit("160K")) // two PEM texts of ImportMax, escaped
+		v1GatewayGroup.DELETE("/certificate", m.deleteCertificate, m.ownerOnly)
+		v1GatewayGroup.GET("/httpsredirect", m.getHTTPSRedirect, m.ownerOnly)
+		v1GatewayGroup.PUT("/httpsredirect", m.putHTTPSRedirect, m.ownerOnly)
 
 		v1GatewayGroup.PUT("/port",
 			func(ctx echo.Context) error {
@@ -287,4 +310,141 @@ func (m *ManagementRoute) buildV1RouteGroup(v1Group *echo.Group) {
 				})
 			})
 	}
+}
+
+// ownerOnly lets through a service of this box (the group let it in with this boot's secret) and
+// an account of role admin. The token holds only the account's id: user-service says its role.
+func (m *ManagementRoute) ownerOnly(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(ctx echo.Context) error {
+		runtimePath := m.management.State.GetRuntimePath()
+		if external.IsInternalRequest(ctx.RealIP(), ctx.Request().Header.Get(echo.HeaderAuthorization), runtimePath) {
+			return next(ctx)
+		}
+
+		claims, ok := ctx.Get("user").(*jwt.Claims)
+		if !ok {
+			return ctx.JSON(http.StatusUnauthorized, model.Result{Success: common_err.ERROR_AUTH_TOKEN, Message: common_err.GetMsg(common_err.ERROR_AUTH_TOKEN)})
+		}
+
+		role, gone, known := external.Account(runtimePath, strconv.Itoa(claims.ID))
+		switch {
+		case !known:
+			return ctx.JSON(http.StatusServiceUnavailable, model.Result{Success: common_err.SERVICE_ERROR, Message: common_err.GetMsg(common_err.SERVICE_ERROR)})
+		case gone:
+			return ctx.JSON(http.StatusUnauthorized, model.Result{Success: common_err.ERROR_AUTH_TOKEN, Message: common_err.GetMsg(common_err.ERROR_AUTH_TOKEN)})
+		case role != "admin":
+			return ctx.JSON(http.StatusForbidden, model.Result{Success: common_err.INSUFFICIENT_PERMISSIONS, Message: common_err.GetMsg(common_err.INSUFFICIENT_PERMISSIONS)})
+		}
+
+		return next(ctx)
+	}
+}
+
+const errTLSFromConfig = "the public port serves HTTPS with the certificate of gateway.ini (TLSCert, TLSKey): change it there"
+
+// getCertificate is the imported certificate (names, issuer, end date, expired), or null. Never the key.
+func (m *ManagementRoute) getCertificate(ctx echo.Context) error {
+	info, err := common.ReadImport(m.management.TLSDir, time.Now())
+	if err != nil {
+		logger.Error("Failed to read the imported certificate", zap.Error(err))
+		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: "the imported certificate could not be read"})
+	}
+
+	return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: info})
+}
+
+// putCertificate imports a chain and its private key, both PEM, after checking them (ParseImport).
+// The HTTPS port serves it from its next connection.
+func (m *ManagementRoute) putCertificate(ctx echo.Context) error {
+	var body struct {
+		Certificate string `json:"certificate"`
+		Key         string `json:"key"`
+	}
+	if err := ctx.Bind(&body); err != nil { // its text may quote the body: not sent back
+		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "a certificate and its private key are required, as PEM text"})
+	}
+
+	if m.management.TLSFromConfig {
+		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: errTLSFromConfig})
+	}
+
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
+
+	pair, info, err := common.ParseImport(body.Certificate, body.Key, time.Now())
+	var refused common.ImportError
+	if errors.As(err, &refused) {
+		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: refused.Error()})
+	}
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: "the certificate could not be checked"})
+	}
+
+	if err := common.SaveImport(m.management.TLSDir, pair); err != nil {
+		logger.Error("Failed to save the imported certificate", zap.Error(err))
+		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: "the certificate could not be saved"})
+	}
+
+	logger.Info("A certificate was imported for the HTTPS port", zap.Strings("names", info.Names), zap.Time("not_after", info.NotAfter))
+
+	return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: info})
+}
+
+// deleteCertificate goes back to the box's own certificate, and turns the redirect off with it.
+func (m *ManagementRoute) deleteCertificate(ctx echo.Context) error {
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
+
+	if m.management.State.GetHTTPSRedirect() {
+		if err := m.management.State.SetHTTPSRedirect(false); err != nil {
+			return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+		}
+	}
+
+	if err := common.RemoveImport(m.management.TLSDir); err != nil {
+		logger.Error("Failed to remove the imported certificate", zap.Error(err))
+		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: "the certificate could not be removed"})
+	}
+
+	logger.Info("The imported certificate was removed: the HTTPS port serves the box's own")
+
+	return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS)})
+}
+
+func (m *ManagementRoute) getHTTPSRedirect(ctx echo.Context) error {
+	return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: m.management.State.GetHTTPSRedirect()})
+}
+
+// putHTTPSRedirect turns on or off the redirect of browsers from the plain port to HTTPS. Turning
+// it on needs an imported certificate valid now and the HTTPS port served: the box's own
+// certificate would send every browser to a warning.
+func (m *ManagementRoute) putHTTPSRedirect(ctx echo.Context) error {
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := ctx.Bind(&body); err != nil || body.Enabled == nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "enabled is required, true or false"})
+	}
+
+	m.certMu.Lock() // the certificate checked here is still there when the redirect is on
+	defer m.certMu.Unlock()
+
+	if *body.Enabled {
+		if m.management.TLSFromConfig {
+			return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: errTLSFromConfig})
+		}
+		if m.management.State.GetHTTPSServed() == "" || m.management.Picker == nil {
+			return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "HTTPS is not served on a port of its own: turn the HTTPS port on first"})
+		}
+		info, err := common.ReadImport(m.management.TLSDir, time.Now())
+		if err != nil || info == nil || info.Expired {
+			return ctx.JSON(http.StatusBadRequest, model.Result{Success: common_err.CLIENT_ERROR, Message: "import a certificate valid now first: browsers do not trust the box's own"})
+		}
+	}
+
+	if err := m.management.State.SetHTTPSRedirect(*body.Enabled); err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+	}
+
+	return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS)})
 }

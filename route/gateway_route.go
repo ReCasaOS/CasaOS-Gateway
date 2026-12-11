@@ -1,8 +1,10 @@
 package route
 
 import (
+	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/ReCasaOS/CasaOS-Gateway/pkg/guard"
@@ -115,7 +117,8 @@ func (g *GatewayRoute) codeHost(host string) bool {
 func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	gatewayMux := http.NewServeMux()
 	gatewayMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if !g.codeHost(r.Host) && g.serveHost(w, r) {
+		// the gateway's own routes (the certificate and its key) are never handed to an app's host
+		if !strings.HasPrefix(r.URL.Path, "/v1/gateway/") && !g.codeHost(r.Host) && g.serveHost(w, r) {
 			return
 		}
 
@@ -124,6 +127,12 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 			if _, err := w.Write([]byte("pong from gateway service")); err != nil {
 				logger.Error("Failed to `pong` in resposne to `ping`", zap.Any("error", err))
 			}
+			return
+		}
+
+		if target, ok := g.httpsTarget(r); ok {
+			w.Header().Set("Cache-Control", "no-store") // the owner may turn it off again
+			http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 			return
 		}
 
@@ -142,4 +151,74 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	})
 
 	return gatewayMux
+}
+
+// httpsTarget is where a browser opening the dashboard over plain HTTP is sent when the owner
+// turned the redirect on (CasaOS#176): a GET or HEAD of the dashboard's own files, not of an app's
+// host, from another machine, by a name or address the imported certificate covers while it is
+// valid, and while the HTTPS port is served. The API (/v1, /v2...), /ping, writes, websockets, the
+// box's own services and a proxy that already speaks HTTPS are never sent: they go on as before.
+func (g *GatewayRoute) httpsTarget(r *http.Request) (string, bool) {
+	m := g.management
+	port := m.State.GetHTTPSServed()
+	if r.TLS != nil || !m.State.GetHTTPSRedirect() || port == "" || m.Picker == nil || behindHTTPS(r) ||
+		r.Header.Get("Upgrade") != "" || apiPath(r.URL.Path) || !g.isStaticFile(r) || m.GetHostProxy(r.Host) != nil {
+		return "", false
+	}
+
+	if peer, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || net.ParseIP(peer).IsLoopback() {
+		return "", false
+	}
+
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // an IPv6 address on port 80
+	}
+	if !m.Picker.ImportedCovers(host, time.Now()) {
+		return "", false
+	}
+
+	if port != "443" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+
+	return "https://" + host + r.URL.RequestURI(), true
+}
+
+// behindHTTPS is a request a proxy in front received over HTTPS, as it says in X-Forwarded-Proto
+// (one value or a list) or Forwarded: sending it to HTTPS again would loop.
+// apiPath is a path of the services' API, which no browser is sent away from, even when no service
+// has registered it yet.
+func apiPath(p string) bool {
+	for _, v := range []string{"/v1", "/v2", "/v3"} {
+		if p == v || strings.HasPrefix(p, v+"/") {
+			return true
+		}
+	}
+
+	return false
+}
+
+func behindHTTPS(r *http.Request) bool {
+	for _, header := range r.Header.Values("X-Forwarded-Proto") { // "https" or a list, one per proxy
+		for _, proto := range strings.Split(header, ",") {
+			if strings.EqualFold(strings.TrimSpace(proto), "https") {
+				return true
+			}
+		}
+	}
+	for _, header := range r.Header.Values("Forwarded") { // for=...;proto=https, one element per proxy
+		for _, param := range strings.FieldsFunc(header, func(c rune) bool { return c == ',' || c == ';' }) {
+			k, v, _ := strings.Cut(strings.TrimSpace(param), "=")
+			if strings.EqualFold(k, "proto") && strings.EqualFold(strings.Trim(v, `"`), "https") {
+				return true
+			}
+		}
+	}
+
+	return false
 }

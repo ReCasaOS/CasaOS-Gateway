@@ -36,17 +36,18 @@ var (
 	commit = "private build"
 	date   = "private build"
 
-	_state          *service.State
-	_gateway        *http.Server
-	_gatewayTLS     common.TLSConfig
+	_state           *service.State
+	_gateway         *http.Server
+	_gatewayTLS      common.TLSConfig
 	_httpsMu         sync.Mutex // reloadHTTPS runs from the management API: two calls must not overlap
 	_httpsServer     *http.Server
 	_httpsPortServed string
-	_gatewayAddress string
-	_dataPath       string
-	_geoPath        string
-	_guard          *guard.Guard
-	_picker         *common.CertPicker // nil when it could not be built: see the gateway hook
+	_gatewayAddress  string
+	_dataPath        string
+	_geoPath         string
+	_guard           *guard.Guard
+	_picker          *common.CertPicker // nil when it could not be built: see the gateway hook
+	_tlsDir          = filepath.Join(constants.DefaultDataPath, "tls")
 
 	_managementServiceReady = make(chan struct{})
 	_gatewayServiceReady    = make(chan struct{})
@@ -113,7 +114,8 @@ func setup() {
 		panic(err)
 	}
 
-	_ = _state.SetHTTPSPort(config.GetString(common.ConfigKeyGatewayHTTPSPort)) // nothing is registered yet: this only stores it
+	_ = _state.SetHTTPSPort(config.GetString(common.ConfigKeyGatewayHTTPSPort))       // nothing is registered yet: this only stores it
+	_ = _state.SetHTTPSRedirect(config.GetBool(common.ConfigKeyGatewayHTTPSRedirect)) // the same
 
 	if err := _state.SetWWWPath(*wwwPathFlag); err != nil {
 		logger.Error("Failed to set www path", zap.Any("error", err), zap.String("wwwpath", *wwwPathFlag))
@@ -125,14 +127,24 @@ func setup() {
 		panic(err)
 	}
 
+	// the management API changes these from concurrent requests; viper is not safe for that
+	var configMu sync.Mutex
+	save := func(key string, value any) error {
+		configMu.Lock()
+		defer configMu.Unlock()
+		return common.SaveConfig(config, key, value)
+	}
+
 	_state.OnGatewayPortChange(func(port string) error {
-		config.Set(common.ConfigKeyGatewayPort, port)
-		return config.WriteConfig()
+		return save(common.ConfigKeyGatewayPort, port)
 	})
 
 	_state.OnHTTPSPortChange(func(port string) error {
-		config.Set(common.ConfigKeyGatewayHTTPSPort, port)
-		return config.WriteConfig()
+		return save(common.ConfigKeyGatewayHTTPSPort, port)
+	})
+
+	_state.OnHTTPSRedirectChange(func(on bool) error {
+		return save(common.ConfigKeyGatewayHTTPSRedirect, on)
 	})
 }
 
@@ -193,6 +205,7 @@ func main() {
 		fx.Provide(func() *service.State { return _state }),
 		fx.Provide(func(state *service.State) (*service.Management, error) {
 			m := service.NewManagementService(state)
+			m.TLSDir, m.TLSFromConfig = _tlsDir, _gatewayTLS.Enabled()
 
 			var err error
 			m.Guard, err = guard.New(state.GetRuntimePath(), _dataPath, _geoPath, time.Now)
@@ -279,6 +292,12 @@ func run(
 					return err
 				}
 
+				for _, path := range []string{"/v1/gateway/certificate", "/v1/gateway/httpsredirect"} {
+					if err := management.CreateRoute(&model.Route{Path: path, Target: "http://" + listener.Addr().String()}); err != nil {
+						return err
+					}
+				}
+
 				_managementServiceReady <- struct{}{}
 
 				return nil
@@ -299,16 +318,17 @@ func run(
 
 				// Not fatal: without a picker every TLS port serves its pair from files as before
 				// and the share listener stays closed.
-				tlsDir := filepath.Join(constants.DefaultDataPath, "tls")
 				def, err := _gatewayTLS, error(nil)
 				if !def.Enabled() {
-					def, err = common.SelfSigned(tlsDir)
+					def, err = common.SelfSigned(_tlsDir)
 				}
 				if err == nil {
-					_picker, err = common.NewCertPicker(def, tlsDir)
+					_picker, err = common.NewCertPicker(def, _tlsDir)
 				}
 				if err != nil {
 					logger.Warn("No certificate picker: TLS ports serve their own pair, shared apps are not served", zap.Error(err))
+				} else {
+					management.Picker = _picker
 				}
 
 				if _state.GetGatewayPort() == "" {
@@ -570,7 +590,7 @@ func reloadHTTPS(port string, route *http.ServeMux) error {
 		return nil
 	}
 
-	pair, err := common.SelfSigned(filepath.Join(constants.DefaultDataPath, "tls"))
+	pair, err := common.SelfSigned(_tlsDir)
 	if err != nil {
 		return fmt.Errorf("could not make the gateway's own certificate: %w", err)
 	}
@@ -588,7 +608,7 @@ func reloadHTTPS(port string, route *http.ServeMux) error {
 
 	certFile, keyFile := pair.CertFile, pair.KeyFile
 	if _picker != nil {
-		server.TLSConfig, certFile, keyFile = _picker.Config(), "", ""
+		server.TLSConfig, certFile, keyFile = _picker.HTTPSConfig(), "", ""
 	}
 
 	go func() {
@@ -602,6 +622,7 @@ func reloadHTTPS(port string, route *http.ServeMux) error {
 
 	old := _httpsServer
 	_httpsServer, _httpsPortServed = server, port
+	_state.SetHTTPSServed(port)
 
 	if old != nil {
 		go func() {
@@ -620,6 +641,7 @@ func stopHTTPS() {
 
 	old := _httpsServer
 	_httpsServer, _httpsPortServed = nil, ""
+	_state.SetHTTPSServed("")
 
 	go func() {
 		time.Sleep(time.Second)
