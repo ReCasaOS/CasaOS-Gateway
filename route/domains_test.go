@@ -12,6 +12,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-Common/model"
 	"github.com/ReCasaOS/CasaOS-Gateway/common"
+	"github.com/ReCasaOS/CasaOS-Gateway/pkg/guard"
 	"github.com/ReCasaOS/CasaOS-Gateway/service"
 	"gotest.tools/v3/assert"
 )
@@ -367,4 +368,16 @@ func TestDomainsSurviveARestart(t *testing.T) {
 	assert.Equal(t, ownTLS.DomainCertFile("app.example.com"), "")
 	_, err := os.Stat(filepath.Join(dir, service.DomainsFile))
 	assert.NilError(t, err, "the list stays for when gateway.ini gives the port back")
+}
+
+func TestADomainsAppNeverGetsTheAccessCookie(t *testing.T) {
+	env := newDomainEnv(t)
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("Cookie"))
+	}))
+	t.Cleanup(app.Close)
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{Domains: []service.Domain{{Host: "app.example.com", Target: app.URL, Cert: service.CertLetsEncrypt}}}))
+
+	w := env.get(t, "app.example.com", "/", "203.0.113.5:4000", true, map[string]string{"Cookie": "theme=dark; " + guard.CookieName + "=secret"})
+	assert.Equal(t, w.Body.String(), "theme=dark")
 }

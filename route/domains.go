@@ -14,6 +14,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils/common_err"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/ReCasaOS/CasaOS-Gateway/common"
+	"github.com/ReCasaOS/CasaOS-Gateway/pkg/guard"
 	"github.com/ReCasaOS/CasaOS-Gateway/service"
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
@@ -63,6 +64,7 @@ func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request) bool 
 		http.Error(w, "The app of this domain is not installed, or has no web port.", http.StatusBadGateway)
 		return true
 	}
+	guard.StripCookie(r) // the access cookie of shared apps never reaches an app, as in serveHost
 	proxy.ServeHTTP(w, r)
 	return true
 }
