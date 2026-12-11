@@ -61,6 +61,8 @@ GET /v1/users/current/custom/vm_order base
 POST /v1/users/current/custom/vm_order base
 GET /v1/users/current/custom/app_launch base
 POST /v1/users/current/custom/app_launch base
+GET /v1/users/current/custom/network_interface base
+POST /v1/users/current/custom/network_interface base
 
 # the apps (Apps/AppSection.vue, Apps/ContainerDetailPanel.vue, settings/AppLaunchModal.vue)
 GET /v2/app_management/web/appgrid base
