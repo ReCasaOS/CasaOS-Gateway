@@ -182,7 +182,8 @@ func (m *ManagementRoute) putDomainCertificate(ctx echo.Context) error {
 	}
 
 	host := service.NormalizeHost(ctx.Param("host"))
-	if _, ok := m.management.DomainProxy(host); !ok {
+	// a listed host never holds "..": the check says so before the name becomes a file's (CodeQL follows it)
+	if _, ok := m.management.DomainProxy(host); !ok || strings.Contains(host, "..") {
 		return ctx.JSON(http.StatusNotFound, model.Result{Success: common_err.CLIENT_ERROR, Message: service.ErrNoDomain.Error()})
 	}
 
