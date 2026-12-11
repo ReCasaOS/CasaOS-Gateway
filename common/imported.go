@@ -262,7 +262,12 @@ func infoOf(chain []*x509.Certificate, now time.Time) CertInfo {
 // SaveImport writes the file ParseImport made into dir, readable by root alone, in one rename: the
 // certificate picker never sees half of it.
 func SaveImport(dir string, pair []byte) error {
-	d := filepath.Join(dir, ImportedDir)
+	return WriteAtomic(ImportedPath(dir), pair)
+}
+
+// WriteAtomic writes data to path, readable by root alone, in one rename, and makes its directory (0700).
+func WriteAtomic(path string, data []byte) error {
+	d := filepath.Dir(path)
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
@@ -273,7 +278,7 @@ func SaveImport(dir string, pair []byte) error {
 	}
 	defer os.Remove(f.Name()) // gone after the rename; a leftover on failure
 
-	if _, err = f.Write(pair); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -283,7 +288,7 @@ func SaveImport(dir string, pair []byte) error {
 		return err
 	}
 
-	if err := os.Rename(f.Name(), ImportedPath(dir)); err != nil {
+	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
 	syncDir(d)

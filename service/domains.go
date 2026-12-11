@@ -1,0 +1,244 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http/httputil"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"github.com/ReCasaOS/CasaOS-Gateway/common"
+)
+
+// The owner's domains (CasaOS#294): a name the owner holds, pointed at an app of this box, served over HTTPS
+// with a certificate the core gets from Let's Encrypt (or the owner imported). The core keeps the list and
+// pushes it whole; the gateway serves it and answers Let's Encrypt's HTTP-01 challenges for it.
+const DomainsFile = "domains.json" // in the gateway's data path: the dashboard's lock holds at boot, before the core runs
+
+// Where a domain's certificate comes from, which picks its file (common.DomainCertPath).
+const (
+	CertLetsEncrypt = "letsencrypt"
+	CertImported    = "imported"
+)
+
+const (
+	maxDomains    = 100
+	maxChallenges = 8 // per domain: one per order in flight and the core's own reachability probe
+)
+
+// DomainsConfig is the body of PUT /v1/gateway/domains.
+type DomainsConfig struct {
+	DashboardPublic bool     `json:"dashboard_public"` // the owner keeps the dashboard reachable from the internet
+	Domains         []Domain `json:"domains"`
+}
+
+type Domain struct {
+	Host   string `json:"host"`
+	Target string `json:"target"` // a loopback URL, like the host table's; "" while the app has no web port
+	Cert   string `json:"cert"`   // CertLetsEncrypt or CertImported
+}
+
+var (
+	ErrBadDomains   = errors.New("invalid domains")
+	ErrNoDomain     = errors.New("no such domain")
+	ErrBadChallenge = errors.New("invalid challenge")
+)
+
+// A token and a key authorization are base64url (RFC 8555 8.1); the core's probe uses the same form.
+var (
+	tokenPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+	keyAuthPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{16,128}$`)
+)
+
+type domainRoute struct {
+	Domain
+	proxy      *httputil.ReverseProxy // nil when there is no target
+	challenges map[string]string      // token -> key authorization, memory only
+}
+
+// LoadDomains reads the domains kept in dir and saves every later change there. A missing file is no domain.
+func (g *Management) LoadDomains(dir string) error {
+	path := filepath.Join(dir, DomainsFile)
+
+	g.domainMu.Lock()
+	g.domainsPath = path
+	g.domainMu.Unlock()
+
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	var c DomainsConfig
+	var routes map[string]*domainRoute
+	if err == nil {
+		if err = json.Unmarshal(raw, &c); err == nil {
+			routes, err = domainRoutes(c, nil)
+		}
+	}
+
+	g.domainMu.Lock()
+	defer g.domainMu.Unlock()
+	if err != nil {
+		// a list that was saved and does not read may have closed the dashboard: it stays closed to the internet
+		// until the core pushes the list again, at its next pass (within 15 minutes). Not while gateway.ini gives
+		// the port its own certificate: no domain is served then, and no list with one is taken to open it again.
+		g.domainsUnread = !g.TLSFromConfig
+		return err
+	}
+	if g.TLSFromConfig {
+		// gateway.ini gave the public port its own certificate since the list was saved: no domain is served, as
+		// none is taken in that mode. The file stays, for when gateway.ini gives the port back.
+		routes = nil
+	}
+	g.domains, g.dashboardPublic = routes, c.DashboardPublic
+	return nil
+}
+
+// SetDomains replaces every domain and the dashboard's switch at once, keeping the pending challenges of the
+// domains that stay, and saves them.
+func (g *Management) SetDomains(c DomainsConfig) error {
+	g.domainMu.Lock()
+	defer g.domainMu.Unlock()
+
+	routes, err := domainRoutes(c, g.domains)
+	if err != nil {
+		return err
+	}
+
+	if g.domainsPath != "" {
+		saved := DomainsConfig{DashboardPublic: c.DashboardPublic, Domains: make([]Domain, 0, len(routes))}
+		for _, d := range routes {
+			saved.Domains = append(saved.Domains, d.Domain)
+		}
+		raw, err := json.Marshal(saved)
+		if err != nil {
+			return err
+		}
+		if err := common.WriteAtomic(g.domainsPath, raw); err != nil {
+			return err
+		}
+	}
+
+	g.domains, g.dashboardPublic, g.domainsUnread = routes, c.DashboardPublic, false
+	return nil
+}
+
+// domainRoutes checks c and builds its routes; the challenges of old carry over to a domain kept.
+func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*domainRoute, error) {
+	if len(c.Domains) > maxDomains {
+		return nil, fmt.Errorf("%w: more than %d domains", ErrBadDomains, maxDomains)
+	}
+
+	routes := make(map[string]*domainRoute, len(c.Domains))
+	for _, d := range c.Domains {
+		host := NormalizeHost(d.Host)
+		if len(host) > 253 || !hostPattern.MatchString(host) || net.ParseIP(host) != nil {
+			return nil, fmt.Errorf("%w: %q is not a domain name", ErrBadDomains, d.Host)
+		}
+		if _, twice := routes[host]; twice {
+			return nil, fmt.Errorf("%w: %s is listed twice", ErrBadDomains, host)
+		}
+		if d.Cert != CertLetsEncrypt && d.Cert != CertImported {
+			return nil, fmt.Errorf("%w: %s: cert is %q, not %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported)
+		}
+
+		r := &domainRoute{Domain: Domain{Host: host, Target: d.Target, Cert: d.Cert}, challenges: map[string]string{}}
+		if d.Target != "" {
+			target, err := parseHostTarget(d.Target)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s: %w", ErrBadDomains, host, err)
+			}
+			r.proxy = newHostProxy(target)
+		}
+		if o := old[host]; o != nil {
+			r.challenges = o.challenges
+		}
+		routes[host] = r
+	}
+
+	return routes, nil
+}
+
+// DomainProxy reports whether host is one of the owner's domains, and its app's proxy (nil when it has none).
+func (g *Management) DomainProxy(host string) (*httputil.ReverseProxy, bool) {
+	g.domainMu.RLock()
+	defer g.domainMu.RUnlock()
+
+	d, ok := g.domains[NormalizeHost(host)]
+	if !ok {
+		return nil, false
+	}
+	return d.proxy, true
+}
+
+// DomainCertFile is the file of name's certificate, from the source the owner chose, or "" when name is not
+// one of the owner's domains. The certificate picker serves it on the HTTPS port.
+func (g *Management) DomainCertFile(name string) string {
+	if g.GetHostProxy(name) != nil {
+		return "" // a shared app's host is the host table's, over HTTPS as over HTTP
+	}
+	g.domainMu.RLock()
+	defer g.domainMu.RUnlock()
+
+	d, ok := g.domains[NormalizeHost(name)]
+	if !ok || g.TLSDir == "" {
+		return ""
+	}
+	return common.DomainCertPath(g.TLSDir, d.Host, d.Cert == CertImported)
+}
+
+// DashboardLocked reports that the dashboard answers local addresses only (Option A of CasaOS#294): the owner
+// has a domain, pending or served, and did not keep the dashboard open to the internet.
+func (g *Management) DashboardLocked() bool {
+	g.domainMu.RLock()
+	defer g.domainMu.RUnlock()
+	return g.domainsUnread || (len(g.domains) > 0 && !g.dashboardPublic)
+}
+
+// SetChallenge serves keyAuth at /.well-known/acme-challenge/<token> of host, over plain HTTP.
+func (g *Management) SetChallenge(host, token, keyAuth string) error {
+	if !tokenPattern.MatchString(token) || !keyAuthPattern.MatchString(keyAuth) {
+		return ErrBadChallenge
+	}
+
+	g.domainMu.Lock()
+	defer g.domainMu.Unlock()
+
+	d, ok := g.domains[NormalizeHost(host)]
+	if !ok {
+		return ErrNoDomain
+	}
+	if _, set := d.challenges[token]; !set && len(d.challenges) >= maxChallenges {
+		return fmt.Errorf("%w: more than %d challenges at once", ErrBadChallenge, maxChallenges)
+	}
+	d.challenges[token] = keyAuth
+	return nil
+}
+
+// DeleteChallenge is idempotent.
+func (g *Management) DeleteChallenge(host, token string) {
+	g.domainMu.Lock()
+	defer g.domainMu.Unlock()
+
+	if d, ok := g.domains[NormalizeHost(host)]; ok {
+		delete(d.challenges, token)
+	}
+}
+
+// DomainChallenge is the key authorization host serves for token.
+func (g *Management) DomainChallenge(host, token string) (string, bool) {
+	g.domainMu.RLock()
+	defer g.domainMu.RUnlock()
+
+	d, ok := g.domains[NormalizeHost(host)]
+	if !ok {
+		return "", false
+	}
+	keyAuth, ok := d.challenges[token]
+	return keyAuth, ok
+}
