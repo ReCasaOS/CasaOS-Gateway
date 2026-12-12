@@ -1,8 +1,12 @@
 package route
 
 import (
+	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,7 +39,7 @@ var local = []string{"127.0.0.1:1", "[::1]:1", "192.168.1.2:1", "10.0.0.7:1", "1
 func TestALocalOnlyDomainAnswersLocalCallersOnly(t *testing.T) {
 	env := newDomainEnv(t)
 	cfg := service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
-		{Host: "home.example.com", Target: env.app, Cert: service.CertLetsEncrypt, LocalOnly: true},
+		{Host: "home.example.com", LocalTarget: env.app, Cert: service.CertLetsEncrypt, LocalOnly: true},
 		{Host: "public.example.com", Target: env.app, Cert: service.CertLetsEncrypt},
 	}}
 	assert.NilError(t, env.mgmt.SetDomains(cfg))
@@ -75,7 +79,7 @@ func TestALocalOnlyDomainAnswersLocalCallersOnly(t *testing.T) {
 	assert.Equal(t, env.get(t, "public.example.com", "/", "203.0.113.5:4000", true, nil).Body.String(), "app /")
 	assert.Equal(t, env.get(t, "192.168.1.5", "/", "203.0.113.5:4000", false, nil).Body.String(), "dashboard local=")
 
-	cfg.Domains[0].LocalOnly = false
+	cfg.Domains[0].LocalOnly, cfg.Domains[0].Target, cfg.Domains[0].LocalTarget = false, env.app, ""
 	assert.NilError(t, env.mgmt.SetDomains(cfg))
 	assert.Equal(t, env.get(t, "home.example.com", "/", "203.0.113.5:4000", true, nil).Body.String(), "app /")
 }
@@ -92,6 +96,14 @@ func TestTheDashboardsOwnNameIsTheDashboardUnderItsLock(t *testing.T) {
 	assert.NilError(t, env.mgmt.SetChallenge("box.example.com", testToken, testKeyAuth))
 	env.mgmt.State.SetHTTPSServed("443")
 	assert.Assert(t, env.mgmt.DashboardLocked())
+
+	// the name is refused by its own list's lock first, before the dashboard's routes judge the lock again
+	req := httptest.NewRequest(http.MethodGet, "https://box.example.com/", nil)
+	req.RemoteAddr, req.TLS = "203.0.113.5:4000", &tls.ConnectionState{ServerName: "box.example.com"}
+	refused := httptest.NewRecorder()
+	assert.Assert(t, NewGatewayRoute(env.mgmt).serveDomain(refused, req))
+	assert.Equal(t, refused.Code, http.StatusForbidden)
+	assert.Assert(t, strings.HasPrefix(refused.Body.String(), "The dashboard of this box answers on its local network"), refused.Body.String())
 
 	// over HTTPS, local callers get the dashboard, every path, told they are local whatever they sent
 	for _, from := range local {
@@ -140,14 +152,56 @@ func TestTheDashboardsOwnNameIsTheDashboardUnderItsLock(t *testing.T) {
 	// both switches survive a restart
 	again := service.NewManagementService(env.mgmt.State)
 	assert.NilError(t, again.LoadDomains(dir))
-	d, proxy, ok := again.DomainRoute("box.example.com")
+	d, proxy, _, ok := again.DomainRoute("box.example.com")
 	assert.Assert(t, ok && d.Dashboard && d.LocalOnly && proxy == nil, "%+v", d)
+}
+
+func TestAnOlderGatewayStartedOnTheSavedListServesNoSwitchedApp(t *testing.T) {
+	env := newDomainEnv(t)
+	dir := t.TempDir()
+	assert.NilError(t, env.mgmt.LoadDomains(dir))
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{Domains: []service.Domain{
+		{Host: "home.example.com", LocalTarget: env.app, Cert: service.CertImported, LocalOnly: true},
+		{Host: "box.example.com", Cert: service.CertLetsEncrypt, Dashboard: true},
+		{Host: "public.example.com", Target: env.app, Cert: service.CertLetsEncrypt},
+	}}))
+
+	// what a Gateway older than the switches reads of its own copy: the switched domains with no app, still
+	// locking the dashboard
+	raw, err := os.ReadFile(filepath.Join(dir, service.DomainsFile))
+	assert.NilError(t, err)
+	var older struct {
+		DashboardPublic bool `json:"dashboard_public"`
+		Domains         []struct {
+			Host   string `json:"host"`
+			Target string `json:"target"`
+		} `json:"domains"`
+	}
+	assert.NilError(t, json.Unmarshal(raw, &older))
+	targets := map[string]string{}
+	for _, d := range older.Domains {
+		targets[d.Host] = d.Target
+	}
+	assert.DeepEqual(t, targets, map[string]string{"home.example.com": "", "box.example.com": "", "public.example.com": env.app})
+	assert.Assert(t, !older.DashboardPublic)
+
+	// this Gateway reads them whole again
+	again := service.NewManagementService(env.mgmt.State)
+	assert.NilError(t, again.LoadDomains(dir))
+	d, proxy, locked, ok := again.DomainRoute("home.example.com")
+	assert.Assert(t, ok && d.LocalOnly && d.LocalTarget == env.app && proxy != nil && locked, "%+v", d)
+	d, _, _, ok = again.DomainRoute("box.example.com")
+	assert.Assert(t, ok && d.Dashboard && d.Target == "", "%+v", d)
 }
 
 func TestTheDashboardHasOneNameAndNoApp(t *testing.T) {
 	env := newDomainEnv(t)
 	for _, bad := range [][]service.Domain{
 		{{Host: "box.example.com", Target: env.app, Cert: service.CertLetsEncrypt, Dashboard: true}},
+		{{Host: "box.example.com", LocalTarget: env.app, Cert: service.CertLetsEncrypt, Dashboard: true, LocalOnly: true}},
+		// a local-only domain's app never goes where an older Gateway would serve it, nor the other way round
+		{{Host: "home.example.com", Target: env.app, Cert: service.CertLetsEncrypt, LocalOnly: true}},
+		{{Host: "home.example.com", LocalTarget: env.app, Cert: service.CertLetsEncrypt}},
 		{
 			{Host: "box.example.com", Cert: service.CertLetsEncrypt, Dashboard: true},
 			{Host: "nas.example.com", Cert: service.CertImported, Dashboard: true},
@@ -167,7 +221,7 @@ func TestAGatewayThatKeepsTheSwitchesSaysSo(t *testing.T) {
 	assert.Equal(t, push(plain).Code, http.StatusNoContent, "as older cores expect")
 
 	for _, d := range []service.Domain{
-		{Host: "home.example.com", Target: "http://127.0.0.1:8096", Cert: service.CertLetsEncrypt, LocalOnly: true},
+		{Host: "home.example.com", LocalTarget: "http://127.0.0.1:8096", Cert: service.CertLetsEncrypt, LocalOnly: true},
 		{Host: "box.example.com", Cert: service.CertLetsEncrypt, Dashboard: true},
 	} {
 		w := push(plain, d)
