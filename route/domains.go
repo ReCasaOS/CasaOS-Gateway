@@ -6,7 +6,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,16 +29,39 @@ const LocalHeader = "X-Casaos-Local"
 
 const acmeChallengePath = "/.well-known/acme-challenge/"
 
-// serveDomain serves r when its Host is one of the owner's domains (CasaOS#294) and reports whether it did.
-// Over plain HTTP a domain answers Let's Encrypt's challenges and sends everything else to HTTPS; over HTTPS
-// (or behind a proxy that received HTTPS) it is its app's. It never reaches the dashboard or the gateway's
-// own routes.
-func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request) bool {
-	m := g.management
-	proxy, ok := m.DomainProxy(r.Host)
-	if !ok {
+// refusedOutside answers a caller outside the box's network and VPNs of a local-only domain with a plain 403.
+func refusedOutside(w http.ResponseWriter, r *http.Request, domain service.Domain) bool {
+	if !domain.LocalOnly {
 		return false
 	}
+	local, seen := localRequest(r)
+	if local {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "This name answers on the local network of its box and through a VPN only, not from "+seen+
+		". Connect from home or through your VPN to open it.", http.StatusForbidden)
+	return true
+}
+
+// servedByNeither answers a request by the dashboard's own name that the host table holds too: the dashboard's
+// name never serves an app, so neither answers by it.
+func servedByNeither(w http.ResponseWriter, domain service.Domain) bool {
+	if !domain.Dashboard {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "This name is set both for the dashboard and for a shared app: the box serves neither by it.", http.StatusMisdirectedRequest)
+	return true
+}
+
+// serveDomain serves r when its Host is one of the owner's domains (CasaOS#294) and reports whether it did.
+// Over plain HTTP a domain answers Let's Encrypt's challenges and sends everything else to HTTPS; over HTTPS
+// (or behind a proxy that received HTTPS) it is its app's, and never the dashboard's or the gateway's own
+// routes, except the dashboard's own name: that one is left to the dashboard, under its lock. A local-only
+// domain answers local callers only, by the lock's rule, and Let's Encrypt's challenges to anyone.
+func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request, domain service.Domain, proxy *httputil.ReverseProxy) bool {
+	m := g.management
 
 	if r.TLS == nil && !behindHTTPS(r) {
 		if token, found := strings.CutPrefix(r.URL.Path, acmeChallengePath); found {
@@ -58,6 +83,14 @@ func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request) bool 
 		w.Header().Set("Cache-Control", "no-store") // the owner may remove the domain again
 		http.Redirect(w, r, httpsURL(hostOnly(r), port, r), http.StatusTemporaryRedirect)
 		return true
+	}
+
+	if refusedOutside(w, r, domain) {
+		return true
+	}
+
+	if domain.Dashboard {
+		return false // the dashboard's own routes and its lock, as by the box's address
 	}
 
 	if proxy == nil {
@@ -83,16 +116,16 @@ func localAddr(s string) bool {
 }
 
 // localRequest reports that r comes from a local address: its connection's, and every address a proxy wrote in
-// X-Forwarded-For or X-Real-IP. The headers only ever make a request less local, so a visitor cannot claim an
-// address to get in; a proxy on the box or the LAN that relays a visitor from the internet keeps it out. seen is
-// the first address that is not local.
+// X-Forwarded-For, X-Real-IP, or Cloudflare's own headers (a tunnel's connector on the box). The headers only
+// ever make a request less local, so a visitor cannot claim an address to get in; a proxy on the box or the LAN
+// that relays a visitor from the internet keeps it out. seen is the first address that is not local.
 func localRequest(r *http.Request) (local bool, seen string) {
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || !localAddr(peer) {
 		return false, peer
 	}
 
-	for _, name := range []string{"X-Forwarded-For", "X-Real-IP"} {
+	for _, name := range []string{"X-Forwarded-For", "X-Real-IP", "Cf-Connecting-Ip", "True-Client-Ip"} {
 		for _, header := range r.Header.Values(name) {
 			for _, a := range strings.Split(header, ",") {
 				if !localAddr(a) {
@@ -145,6 +178,12 @@ func (m *ManagementRoute) putDomains(ctx echo.Context) error {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: "the domains could not be saved"})
 	}
 
+	// an older gateway takes these switches without a word and serves such a domain to everyone: the core sends
+	// them only to a gateway that says it keeps them. Older cores, which never send them, still get 204.
+	if slices.ContainsFunc(c.Domains, func(d service.Domain) bool { return d.LocalOnly || d.Dashboard }) {
+		return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS),
+			Data: map[string]bool{"local_only": true, "dashboard": true}})
+	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 

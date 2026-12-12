@@ -83,6 +83,10 @@ func (g *GatewayRoute) serveHost(w http.ResponseWriter, r *http.Request) bool {
 // when there is one, filters every request first.
 func (g *GatewayRoute) GetShareRoute() http.Handler {
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// an owner's domain the host table holds too keeps its rules here as well
+		if domain, _, _, listed := g.management.DomainRoute(r.Host); listed && (servedByNeither(w, domain) || refusedOutside(w, r, domain)) {
+			return
+		}
 		if !g.sharedHost(r.Host) || !g.serveHost(w, r) {
 			guard.NotFromApp(w)
 			w.WriteHeader(http.StatusNotFound)
@@ -117,14 +121,25 @@ func (g *GatewayRoute) codeHost(host string) bool {
 func (g *GatewayRoute) GetRoute() *http.ServeMux {
 	gatewayMux := http.NewServeMux()
 	gatewayMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// an owner's domain is its app's, whatever the path: it never reaches the dashboard. A shared app's host
-		// is the host table's, and keeps its access code: the core never makes one a domain.
-		if g.management.GetHostProxy(r.Host) == nil && g.serveDomain(w, r) {
-			return
+		// an owner's domain is its app's, whatever the path: it never reaches the dashboard, unless it is the
+		// dashboard's own name, which goes on below to the dashboard's lock. A shared app's host is the host
+		// table's, and keeps its access code: the core never makes one a domain.
+		// the domain and the dashboard's lock come from one list, read once: a list replaced during the request
+		// never judges it by half
+		domain, app, locked, listed := g.management.DomainRoute(r.Host)
+		if listed {
+			if g.management.GetHostProxy(r.Host) == nil {
+				if g.serveDomain(w, r, domain, app) {
+					return
+				}
+			} else if servedByNeither(w, domain) || refusedOutside(w, r, domain) { // a name the host table holds too
+				return
+			}
 		}
 
-		// the gateway's own routes (the certificate and its key) are never handed to an app's host
-		if !strings.HasPrefix(r.URL.Path, "/v1/gateway/") && !g.codeHost(r.Host) && g.serveHost(w, r) {
+		// the gateway's own routes (the certificate and its key) are never handed to an app's host, nor the
+		// dashboard's own name, whatever the host table holds by the time it is looked at again
+		if !strings.HasPrefix(r.URL.Path, "/v1/gateway/") && !(listed && domain.Dashboard) && !g.codeHost(r.Host) && g.serveHost(w, r) {
 			return
 		}
 
@@ -144,7 +159,7 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 		r.Header.Del(LocalHeader)
 		if local {
 			r.Header.Set(LocalHeader, "1")
-		} else if g.management.DashboardLocked() {
+		} else if locked {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "The dashboard of this box answers on its local network and through a VPN only, not from "+seen+
 				". Connect from home or through your VPN to open it.", http.StatusForbidden)

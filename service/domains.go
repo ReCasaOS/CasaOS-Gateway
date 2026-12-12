@@ -40,6 +40,13 @@ type Domain struct {
 	Host   string `json:"host"`
 	Target string `json:"target"` // a loopback URL, like the host table's; "" while the app has no web port
 	Cert   string `json:"cert"`   // CertLetsEncrypt or CertImported
+
+	LocalOnly bool `json:"local_only,omitempty"` // answers local callers only, by the dashboard lock's rule
+	Dashboard bool `json:"dashboard,omitempty"`  // the dashboard's own name: no app, and always under the dashboard lock
+
+	// LocalTarget is a local-only domain's app, never in Target: a Gateway older than the switch, which reads
+	// neither field, then serves no app by that name, whether the list comes from the core or from its own copy.
+	LocalTarget string `json:"local_target,omitempty"`
 }
 
 var (
@@ -135,6 +142,7 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 	}
 
 	routes := make(map[string]*domainRoute, len(c.Domains))
+	dashboard := ""
 	for _, d := range c.Domains {
 		host := NormalizeHost(d.Host)
 		if len(host) > 253 || !hostPattern.MatchString(host) || net.ParseIP(host) != nil {
@@ -147,9 +155,30 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 			return nil, fmt.Errorf("%w: %s: cert is %q, not %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported)
 		}
 
-		r := &domainRoute{Domain: Domain{Host: host, Target: d.Target, Cert: d.Cert}, challenges: map[string]string{}}
-		if d.Target != "" {
-			target, err := parseHostTarget(d.Target)
+		app := d.Target
+		switch {
+		case d.LocalOnly && d.Target != "":
+			return nil, fmt.Errorf("%w: %s is local-only: its app goes in local_target", ErrBadDomains, host)
+		case d.LocalOnly:
+			app = d.LocalTarget
+		case d.LocalTarget != "":
+			return nil, fmt.Errorf("%w: %s: local_target is for a local-only domain", ErrBadDomains, host)
+		}
+
+		if d.Dashboard {
+			if app != "" {
+				return nil, fmt.Errorf("%w: %s is the dashboard's name, not an app's", ErrBadDomains, host)
+			}
+			if dashboard != "" {
+				return nil, fmt.Errorf("%w: the dashboard has one name, not %s and %s", ErrBadDomains, dashboard, host)
+			}
+			dashboard = host
+		}
+
+		d.Host = host
+		r := &domainRoute{Domain: d, challenges: map[string]string{}}
+		if app != "" {
+			target, err := parseHostTarget(app)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %s: %w", ErrBadDomains, host, err)
 			}
@@ -176,6 +205,20 @@ func (g *Management) DomainProxy(host string) (*httputil.ReverseProxy, bool) {
 	return d.proxy, true
 }
 
+// DomainRoute is DomainProxy with the domain itself, read at once.
+// locked is DashboardLocked as the same list has it, listed or not, so that a request is judged by one list,
+// never by a domain of the list replaced and the lock of the new one.
+func (g *Management) DomainRoute(host string) (d Domain, proxy *httputil.ReverseProxy, locked, ok bool) {
+	g.domainMu.RLock()
+	defer g.domainMu.RUnlock()
+
+	r, ok := g.domains[NormalizeHost(host)]
+	if !ok {
+		return Domain{}, nil, g.locked(), false
+	}
+	return r.Domain, r.proxy, g.locked(), true
+}
+
 // DomainCertFile is the file of name's certificate, from the source the owner chose, or "" when name is not
 // one of the owner's domains. The certificate picker serves it on the HTTPS port.
 func (g *Management) DomainCertFile(name string) string {
@@ -197,6 +240,11 @@ func (g *Management) DomainCertFile(name string) string {
 func (g *Management) DashboardLocked() bool {
 	g.domainMu.RLock()
 	defer g.domainMu.RUnlock()
+	return g.locked()
+}
+
+// locked is DashboardLocked, with domainMu held.
+func (g *Management) locked() bool {
 	return g.domainsUnread || (len(g.domains) > 0 && !g.dashboardPublic)
 }
 
