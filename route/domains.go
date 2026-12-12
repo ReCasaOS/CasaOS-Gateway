@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/netip"
 	"slices"
 	"strings"
@@ -33,12 +34,8 @@ const acmeChallengePath = "/.well-known/acme-challenge/"
 // (or behind a proxy that received HTTPS) it is its app's, and never the dashboard's or the gateway's own
 // routes, except the dashboard's own name: that one is left to the dashboard, under its lock. A local-only
 // domain answers local callers only, by the lock's rule, and Let's Encrypt's challenges to anyone.
-func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request) bool {
+func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request, domain service.Domain, proxy *httputil.ReverseProxy) bool {
 	m := g.management
-	domain, proxy, locked, ok := m.DomainRoute(r.Host)
-	if !ok {
-		return false
-	}
 
 	if r.TLS == nil && !behindHTTPS(r) {
 		if token, found := strings.CutPrefix(r.URL.Path, acmeChallengePath); found {
@@ -62,17 +59,11 @@ func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request) bool 
 		return true
 	}
 
-	// the dashboard's own name is judged here by its list's lock as well: the dashboard's routes judge the lock
-	// again, as by the box's address, and a list replaced meanwhile can only refuse more
-	if domain.LocalOnly || (domain.Dashboard && locked) {
+	if domain.LocalOnly {
 		if local, seen := localRequest(r); !local {
-			who := "This name answers on the local network of its box"
-			if !domain.LocalOnly {
-				who = "The dashboard of this box answers on its local network"
-			}
 			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, who+" and through a VPN only, not from "+seen+". Connect from home or through your VPN to open it.",
-				http.StatusForbidden)
+			http.Error(w, "This name answers on the local network of its box and through a VPN only, not from "+seen+
+				". Connect from home or through your VPN to open it.", http.StatusForbidden)
 			return true
 		}
 	}

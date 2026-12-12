@@ -206,15 +206,15 @@ func (g *Management) DomainProxy(host string) (*httputil.ReverseProxy, bool) {
 }
 
 // DomainRoute is DomainProxy with the domain itself, read at once.
-// locked is DashboardLocked as the same list has it, so that a request is judged by one list, never by a domain
-// of the list replaced and the lock of the new one.
+// locked is DashboardLocked as the same list has it, listed or not, so that a request is judged by one list,
+// never by a domain of the list replaced and the lock of the new one.
 func (g *Management) DomainRoute(host string) (d Domain, proxy *httputil.ReverseProxy, locked, ok bool) {
 	g.domainMu.RLock()
 	defer g.domainMu.RUnlock()
 
 	r, ok := g.domains[NormalizeHost(host)]
 	if !ok {
-		return Domain{}, nil, false, false
+		return Domain{}, nil, g.locked(), false
 	}
 	return r.Domain, r.proxy, g.locked(), true
 }

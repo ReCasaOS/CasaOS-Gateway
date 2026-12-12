@@ -1,7 +1,6 @@
 package route
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -97,13 +96,11 @@ func TestTheDashboardsOwnNameIsTheDashboardUnderItsLock(t *testing.T) {
 	env.mgmt.State.SetHTTPSServed("443")
 	assert.Assert(t, env.mgmt.DashboardLocked())
 
-	// the name is refused by its own list's lock first, before the dashboard's routes judge the lock again
-	req := httptest.NewRequest(http.MethodGet, "https://box.example.com/", nil)
-	req.RemoteAddr, req.TLS = "203.0.113.5:4000", &tls.ConnectionState{ServerName: "box.example.com"}
-	refused := httptest.NewRecorder()
-	assert.Assert(t, NewGatewayRoute(env.mgmt).serveDomain(refused, req))
-	assert.Equal(t, refused.Code, http.StatusForbidden)
-	assert.Assert(t, strings.HasPrefix(refused.Body.String(), "The dashboard of this box answers on its local network"), refused.Body.String())
+	// the lock comes with the domain, from the same list, and with a name the list does not hold
+	_, _, locked, listed := env.mgmt.DomainRoute("box.example.com")
+	assert.Assert(t, locked && listed)
+	_, _, locked, listed = env.mgmt.DomainRoute("other.example.com")
+	assert.Assert(t, locked && !listed)
 
 	// over HTTPS, local callers get the dashboard, every path, told they are local whatever they sent
 	for _, from := range local {
