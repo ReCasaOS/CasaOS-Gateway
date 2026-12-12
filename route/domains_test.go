@@ -258,6 +258,13 @@ func TestPushedDomainsAreChecked(t *testing.T) {
 		{Host: "a.example.com/x", Target: ok.Target, Cert: ok.Cert},
 		{Host: ok.Host, Target: "http://192.168.1.10:8096", Cert: ok.Cert}, // LAN targets are lot 3
 		{Host: ok.Host, Target: ok.Target, Cert: "self"},
+		{Host: ok.Host, Target: ok.Target, Cert: ok.Cert, Wildcard: "example.com"},            // a parent without the wildcard
+		{Host: ok.Host, Target: ok.Target, Cert: service.CertWildcard},                        // the wildcard without its parent
+		{Host: ok.Host, Target: ok.Target, Cert: service.CertWildcard, Wildcard: "other.com"}, // not under it
+		{Host: "a.b.example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "example.com"},
+		{Host: "example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "example.com"},
+		{Host: "example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "com"},                  // *.com
+		{Host: "x." + longParent(45), Target: ok.Target, Cert: service.CertWildcard, Wildcard: longParent(45)}, // its file name: 256 bytes
 	} {
 		w := push(bad)
 		assert.Equal(t, w.Code, http.StatusBadRequest, "%+v", bad)
@@ -277,6 +284,42 @@ func TestPushedDomainsAreChecked(t *testing.T) {
 	env.mgmt.TLSFromConfig = true
 	assert.Equal(t, push(ok).Code, http.StatusBadRequest)
 	assert.Equal(t, push().Code, http.StatusNoContent)
+	env.mgmt.TLSFromConfig = false
+	assert.Equal(t, push(service.Domain{Host: "x." + longParent(44), Target: ok.Target, Cert: service.CertWildcard, Wildcard: longParent(44)}).Code, http.StatusNoContent)
+}
+
+// longParent is three labels of 63 characters and one of last: 192+last characters.
+func longParent(last int) string {
+	l := strings.Repeat("a", 63)
+	return l + "." + l + "." + l + "." + strings.Repeat("b", last)
+}
+
+func TestDomainsUnderAWildcardShareItsCertificate(t *testing.T) {
+	dir := t.TempDir()
+	state := service.NewState()
+	assert.NilError(t, state.SetRuntimePath(t.TempDir()))
+	m := service.NewManagementService(state)
+	m.TLSDir = "/tls"
+	assert.NilError(t, m.LoadDomains(dir))
+
+	assert.NilError(t, m.SetDomains(service.DomainsConfig{Domains: []service.Domain{
+		{Host: "jellyfin.home.example.com", Target: "http://127.0.0.1:8096", Cert: service.CertWildcard, Wildcard: "Home.Example.com."},
+		{Host: "nextcloud.home.example.com", Target: "http://127.0.0.1:8080", Cert: service.CertWildcard, Wildcard: "home.example.com"},
+		{Host: "photos.home.example.com", Target: "http://127.0.0.1:2342", Cert: service.CertLetsEncrypt},
+	}}))
+	wildcard := common.WildcardCertPath("/tls", "home.example.com")
+	assert.Equal(t, m.DomainCertFile("jellyfin.home.example.com"), wildcard)
+	assert.Equal(t, m.DomainCertFile("NEXTCLOUD.home.example.com"), wildcard)
+	assert.Equal(t, m.DomainCertFile("photos.home.example.com"), common.DomainCertPath("/tls", "photos.home.example.com", false), "a name under it with its own certificate keeps it")
+	assert.Equal(t, m.DomainCertFile("other.home.example.com"), "", "only the listed names")
+	_, ok := m.DomainProxy("jellyfin.home.example.com")
+	assert.Assert(t, ok)
+
+	// the parent is saved with the domain, so the same file is served after a restart
+	again := service.NewManagementService(state)
+	again.TLSDir = "/tls"
+	assert.NilError(t, again.LoadDomains(dir))
+	assert.Equal(t, again.DomainCertFile("jellyfin.home.example.com"), wildcard)
 }
 
 func TestADomainTakesTheOwnersCertificateForItsNameOnly(t *testing.T) {
