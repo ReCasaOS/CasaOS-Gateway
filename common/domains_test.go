@@ -62,6 +62,30 @@ func TestADomainGetsItsOwnCertificateOnTheHTTPSPortOnly(t *testing.T) {
 	}
 }
 
+func TestNamesUnderAWildcardGetTheSameCertificate(t *testing.T) {
+	dir := t.TempDir()
+	p := newPicker(t, dir)
+	p.Domain = func(name string) string {
+		if name == "jellyfin.home.example.com" || name == "nextcloud.home.example.com" {
+			return WildcardCertPath(dir, "home.example.com")
+		}
+		return ""
+	}
+
+	if got := pickHTTPS(t, p, "jellyfin.home.example.com"); !isDefault(got) {
+		t.Fatalf("pending wildcard: %v", got)
+	}
+	writeDomain(t, WildcardCertPath(dir, "home.example.com"), "*.home.example.com")
+	for _, name := range []string{"jellyfin.home.example.com", "nextcloud.home.example.com"} {
+		if got := pickHTTPS(t, p, name); len(got) != 1 || got[0] != "*.home.example.com" {
+			t.Fatalf("%s: %v", name, got)
+		}
+	}
+	if len(p.domains) != 1 {
+		t.Fatalf("one file read once for every name under it, got %d", len(p.domains))
+	}
+}
+
 func TestDomainCertificatesLiveApartBySource(t *testing.T) {
 	if DomainCertPath("/tls", "a.example.com", true) == DomainCertPath("/tls", "a.example.com", false) {
 		t.Fatal("one file per source")
@@ -72,9 +96,12 @@ func TestDomainCertificatesLiveApartBySource(t *testing.T) {
 }
 
 func TestADomainsFileStaysInItsDirectory(t *testing.T) {
-	for _, host := range []string{"../../etc/passwd", "/etc/passwd", "a/../../b"} {
+	for _, host := range []string{"../../etc/passwd", "/etc/passwd", "a/../../b", "..", ""} {
 		if got := filepath.Dir(DomainCertPath("/tls", host, true)); got != filepath.Join("/tls", DomainsDir) {
 			t.Fatalf("%q lands in %s", host, got)
+		}
+		if got := filepath.Dir(WildcardCertPath("/tls", host)); got != filepath.Join("/tls", DomainsDir) {
+			t.Fatalf("wildcard %q lands in %s", host, got)
 		}
 	}
 }

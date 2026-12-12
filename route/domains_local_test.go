@@ -280,3 +280,36 @@ func TestALocalOnlyDomainTheHostTableHoldsTooStaysLocal(t *testing.T) {
 	w := env.get(t, "home.example.com", "/a", "203.0.113.5:4000", true, nil)
 	assert.Equal(t, w.Body.String(), "app /a")
 }
+
+func TestAWildcardDomainKeepsItsSwitches(t *testing.T) {
+	env := newDomainEnv(t)
+	env.mgmt.TLSDir = "/tls"
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
+		{Host: "jellyfin.home.example.com", LocalTarget: env.app, Cert: service.CertWildcard, Wildcard: "home.example.com", LocalOnly: true},
+		{Host: "box.home.example.com", Cert: service.CertWildcard, Wildcard: "home.example.com", Dashboard: true, LocalOnly: true},
+	}}))
+	wildcard := common.WildcardCertPath("/tls", "home.example.com")
+	assert.Equal(t, env.mgmt.DomainCertFile("jellyfin.home.example.com"), wildcard)
+	assert.Equal(t, env.mgmt.DomainCertFile("box.home.example.com"), wildcard)
+
+	// a local-only app under the wildcard: local callers only
+	for _, from := range local {
+		assert.Equal(t, env.get(t, "jellyfin.home.example.com", "/a", from, true, nil).Body.String(), "app /a", from)
+	}
+	for _, tc := range notLocal {
+		w := env.get(t, "jellyfin.home.example.com", "/a", tc.from, true, tc.header)
+		assert.Equal(t, w.Code, http.StatusForbidden, "%s %v", tc.from, tc.header)
+	}
+
+	// the dashboard's own name under the wildcard keeps its rules: local-only even while the dashboard is open
+	assert.Equal(t, env.get(t, "box.home.example.com", "/", "192.168.1.2:4000", true, nil).Body.String(), "dashboard local=1")
+	assert.Equal(t, env.get(t, "box.home.example.com", "/", "203.0.113.5:4000", true, nil).Code, http.StatusForbidden)
+
+	// and the wildcard's checks hold for a switched domain too
+	for _, d := range []service.Domain{
+		{Host: "a.b.home.example.com", LocalTarget: env.app, Cert: service.CertWildcard, Wildcard: "home.example.com", LocalOnly: true},
+		{Host: "tv.home.example.com", Target: env.app, Cert: service.CertWildcard, Wildcard: "home.example.com", LocalOnly: true},
+	} {
+		assert.ErrorIs(t, env.mgmt.SetDomains(service.DomainsConfig{Domains: []service.Domain{d}}), service.ErrBadDomains)
+	}
+}

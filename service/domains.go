@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Gateway/common"
 )
@@ -23,6 +24,7 @@ const DomainsFile = "domains.json" // in the gateway's data path: the dashboard'
 const (
 	CertLetsEncrypt = "letsencrypt"
 	CertImported    = "imported"
+	CertWildcard    = "wildcard" // the certificate of *.<Wildcard>, shared by every domain one label under it
 )
 
 const (
@@ -39,7 +41,9 @@ type DomainsConfig struct {
 type Domain struct {
 	Host   string `json:"host"`
 	Target string `json:"target"` // a loopback URL, like the host table's; "" while the app has no web port
-	Cert   string `json:"cert"`   // CertLetsEncrypt or CertImported
+	Cert   string `json:"cert"`   // CertLetsEncrypt, CertImported or CertWildcard
+
+	Wildcard string `json:"wildcard,omitempty"` // with CertWildcard: the parent, Host minus its first label
 
 	LocalOnly bool `json:"local_only,omitempty"` // answers local callers only, by the dashboard lock's rule
 	Dashboard bool `json:"dashboard,omitempty"`  // the dashboard's own name: no app, and always under the dashboard lock
@@ -151,8 +155,22 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 		if _, twice := routes[host]; twice {
 			return nil, fmt.Errorf("%w: %s is listed twice", ErrBadDomains, host)
 		}
-		if d.Cert != CertLetsEncrypt && d.Cert != CertImported {
-			return nil, fmt.Errorf("%w: %s: cert is %q, not %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported)
+		parent := ""
+		switch d.Cert {
+		case CertLetsEncrypt, CertImported:
+			if d.Wildcard != "" {
+				return nil, fmt.Errorf("%w: %s: a wildcard goes with cert %s", ErrBadDomains, host, CertWildcard)
+			}
+		case CertWildcard:
+			// *.parent covers one label: app.parent, never a.b.parent nor parent itself
+			if _, parent, _ = strings.Cut(host, "."); parent != NormalizeHost(d.Wildcard) || !hostPattern.MatchString(parent) {
+				return nil, fmt.Errorf("%w: %s is not one label under %q", ErrBadDomains, host, d.Wildcard)
+			}
+			if len(parent) > common.MaxWildcardParent {
+				return nil, fmt.Errorf("%w: %s: a wildcard's parent has %d characters at most", ErrBadDomains, host, common.MaxWildcardParent)
+			}
+		default:
+			return nil, fmt.Errorf("%w: %s: cert is %q, not %s, %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported, CertWildcard)
 		}
 
 		app := d.Target
@@ -175,7 +193,7 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 			dashboard = host
 		}
 
-		d.Host = host
+		d.Host, d.Wildcard = host, parent // the whole domain, its switches and its wildcard's parent, as checked
 		r := &domainRoute{Domain: d, challenges: map[string]string{}}
 		if app != "" {
 			target, err := parseHostTarget(app)
@@ -231,6 +249,9 @@ func (g *Management) DomainCertFile(name string) string {
 	d, ok := g.domains[NormalizeHost(name)]
 	if !ok || g.TLSDir == "" {
 		return ""
+	}
+	if d.Cert == CertWildcard {
+		return common.WildcardCertPath(g.TLSDir, d.Wildcard)
 	}
 	return common.DomainCertPath(g.TLSDir, d.Host, d.Cert == CertImported)
 }
