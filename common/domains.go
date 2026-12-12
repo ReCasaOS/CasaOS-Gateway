@@ -19,6 +19,9 @@ func DomainCertPath(dir, host string, imported bool) string {
 	return filepath.Join(dir, DomainsDir, host+".acme.pem")
 }
 
+// MaxWildcardParent is the longest parent whose certificate's file name fits in 255 bytes, most filesystems' limit.
+const MaxWildcardParent = 255 - len("_wildcard.") - len(".acme.pem")
+
 // WildcardCertPath is the file of the certificate of *.parent in dir, the gateway's tls directory.
 func WildcardCertPath(dir, parent string) string {
 	return filepath.Join(dir, DomainsDir, "_wildcard."+filepath.Base(parent)+".acme.pem")

@@ -263,7 +263,8 @@ func TestPushedDomainsAreChecked(t *testing.T) {
 		{Host: ok.Host, Target: ok.Target, Cert: service.CertWildcard, Wildcard: "other.com"}, // not under it
 		{Host: "a.b.example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "example.com"},
 		{Host: "example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "example.com"},
-		{Host: "example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "com"}, // *.com
+		{Host: "example.com", Target: ok.Target, Cert: service.CertWildcard, Wildcard: "com"},                  // *.com
+		{Host: "x." + longParent(45), Target: ok.Target, Cert: service.CertWildcard, Wildcard: longParent(45)}, // its file name: 256 bytes
 	} {
 		w := push(bad)
 		assert.Equal(t, w.Code, http.StatusBadRequest, "%+v", bad)
@@ -283,6 +284,14 @@ func TestPushedDomainsAreChecked(t *testing.T) {
 	env.mgmt.TLSFromConfig = true
 	assert.Equal(t, push(ok).Code, http.StatusBadRequest)
 	assert.Equal(t, push().Code, http.StatusNoContent)
+	env.mgmt.TLSFromConfig = false
+	assert.Equal(t, push(service.Domain{Host: "x." + longParent(44), Target: ok.Target, Cert: service.CertWildcard, Wildcard: longParent(44)}).Code, http.StatusNoContent)
+}
+
+// longParent is three labels of 63 characters and one of last: 192+last characters.
+func longParent(last int) string {
+	l := strings.Repeat("a", 63)
+	return l + "." + l + "." + l + "." + strings.Repeat("b", last)
 }
 
 func TestDomainsUnderAWildcardShareItsCertificate(t *testing.T) {

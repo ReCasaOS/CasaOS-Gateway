@@ -158,6 +158,9 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 			if _, parent, _ = strings.Cut(host, "."); parent != NormalizeHost(d.Wildcard) || !hostPattern.MatchString(parent) {
 				return nil, fmt.Errorf("%w: %s is not one label under %q", ErrBadDomains, host, d.Wildcard)
 			}
+			if len(parent) > common.MaxWildcardParent {
+				return nil, fmt.Errorf("%w: %s: a wildcard's parent has %d characters at most", ErrBadDomains, host, common.MaxWildcardParent)
+			}
 		default:
 			return nil, fmt.Errorf("%w: %s: cert is %q, not %s, %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported, CertWildcard)
 		}
