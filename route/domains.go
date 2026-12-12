@@ -44,6 +44,17 @@ func refusedOutside(w http.ResponseWriter, r *http.Request, domain service.Domai
 	return true
 }
 
+// servedByNeither answers a request by the dashboard's own name that the host table holds too: the dashboard's
+// name never serves an app, so neither answers by it.
+func servedByNeither(w http.ResponseWriter, domain service.Domain) bool {
+	if !domain.Dashboard {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "This name is set both for the dashboard and for a shared app: the box serves neither by it.", http.StatusMisdirectedRequest)
+	return true
+}
+
 // serveDomain serves r when its Host is one of the owner's domains (CasaOS#294) and reports whether it did.
 // Over plain HTTP a domain answers Let's Encrypt's challenges and sends everything else to HTTPS; over HTTPS
 // (or behind a proxy that received HTTPS) it is its app's, and never the dashboard's or the gateway's own

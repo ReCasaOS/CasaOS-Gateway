@@ -1,6 +1,7 @@
 package route
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -255,6 +256,22 @@ func TestALocalOnlyDomainTheHostTableHoldsTooStaysLocal(t *testing.T) {
 		assert.Equal(t, w.Code, http.StatusMisdirectedRequest, from)
 		assert.Assert(t, strings.HasPrefix(w.Body.String(), "This name is set both"), w.Body.String())
 	}
+
+	// so on the share listener: the dashboard's name serves neither, a local-only name stays local
+	share := NewGatewayRoute(env.mgmt).GetShareRoute()
+	shared := func(from string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "https://home.example.com/a", nil)
+		req.RemoteAddr, req.TLS = from, &tls.ConnectionState{ServerName: "home.example.com"}
+		w := httptest.NewRecorder()
+		share.ServeHTTP(w, req)
+		return w
+	}
+	assert.Equal(t, shared("203.0.113.5:4000").Code, http.StatusMisdirectedRequest)
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
+		{Host: "home.example.com", LocalTarget: env.app, Cert: service.CertLetsEncrypt, LocalOnly: true},
+	}}))
+	assert.Equal(t, shared("203.0.113.5:4000").Code, http.StatusForbidden)
+	assert.Equal(t, shared("192.168.1.2:4000").Body.String(), "app /a")
 
 	// a host-table name that is not local-only is served as before
 	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
