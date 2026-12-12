@@ -40,6 +40,9 @@ type Domain struct {
 	Host   string `json:"host"`
 	Target string `json:"target"` // a loopback URL, like the host table's; "" while the app has no web port
 	Cert   string `json:"cert"`   // CertLetsEncrypt or CertImported
+
+	LocalOnly bool `json:"local_only,omitempty"` // answers local callers only, by the dashboard lock's rule
+	Dashboard bool `json:"dashboard,omitempty"`  // the dashboard's own name: no app, and always under the dashboard lock
 }
 
 var (
@@ -135,6 +138,7 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 	}
 
 	routes := make(map[string]*domainRoute, len(c.Domains))
+	dashboard := ""
 	for _, d := range c.Domains {
 		host := NormalizeHost(d.Host)
 		if len(host) > 253 || !hostPattern.MatchString(host) || net.ParseIP(host) != nil {
@@ -147,7 +151,18 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 			return nil, fmt.Errorf("%w: %s: cert is %q, not %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported)
 		}
 
-		r := &domainRoute{Domain: Domain{Host: host, Target: d.Target, Cert: d.Cert}, challenges: map[string]string{}}
+		if d.Dashboard {
+			if d.Target != "" {
+				return nil, fmt.Errorf("%w: %s is the dashboard's name, not an app's", ErrBadDomains, host)
+			}
+			if dashboard != "" {
+				return nil, fmt.Errorf("%w: the dashboard has one name, not %s and %s", ErrBadDomains, dashboard, host)
+			}
+			dashboard = host
+		}
+
+		d.Host = host
+		r := &domainRoute{Domain: d, challenges: map[string]string{}}
 		if d.Target != "" {
 			target, err := parseHostTarget(d.Target)
 			if err != nil {
@@ -174,6 +189,18 @@ func (g *Management) DomainProxy(host string) (*httputil.ReverseProxy, bool) {
 		return nil, false
 	}
 	return d.proxy, true
+}
+
+// DomainRoute is DomainProxy with the domain itself, read at once.
+func (g *Management) DomainRoute(host string) (Domain, *httputil.ReverseProxy, bool) {
+	g.domainMu.RLock()
+	defer g.domainMu.RUnlock()
+
+	d, ok := g.domains[NormalizeHost(host)]
+	if !ok {
+		return Domain{}, nil, false
+	}
+	return d.Domain, d.proxy, true
 }
 
 // DomainCertFile is the file of name's certificate, from the source the owner chose, or "" when name is not
