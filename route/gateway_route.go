@@ -128,6 +128,12 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 				if g.serveDomain(w, r, domain, app) {
 					return
 				}
+			} else if domain.Dashboard {
+				// the dashboard's own name never serves an app: one the host table holds too is served by neither
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, "This name is set both for the dashboard and for a shared app: the box serves neither by it.",
+					http.StatusMisdirectedRequest)
+				return
 			} else if refusedOutside(w, r, domain) { // a name the host table holds too stays local-only
 				return
 			}

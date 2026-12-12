@@ -246,6 +246,16 @@ func TestALocalOnlyDomainTheHostTableHoldsTooStaysLocal(t *testing.T) {
 		}
 	}
 
+	// the dashboard's own name the host table holds too serves neither, to anyone
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
+		{Host: "home.example.com", Cert: service.CertLetsEncrypt, Dashboard: true},
+	}}))
+	for _, from := range append([]string{"203.0.113.5:4000"}, local...) {
+		w := env.get(t, "home.example.com", "/a", from, true, nil)
+		assert.Equal(t, w.Code, http.StatusMisdirectedRequest, from)
+		assert.Assert(t, strings.HasPrefix(w.Body.String(), "This name is set both"), w.Body.String())
+	}
+
 	// a host-table name that is not local-only is served as before
 	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
 		{Host: "home.example.com", Target: env.app, Cert: service.CertLetsEncrypt},
