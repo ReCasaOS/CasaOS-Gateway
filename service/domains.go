@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Gateway/common"
 )
@@ -23,6 +24,7 @@ const DomainsFile = "domains.json" // in the gateway's data path: the dashboard'
 const (
 	CertLetsEncrypt = "letsencrypt"
 	CertImported    = "imported"
+	CertWildcard    = "wildcard" // the certificate of *.<Wildcard>, shared by every domain one label under it
 )
 
 const (
@@ -39,7 +41,9 @@ type DomainsConfig struct {
 type Domain struct {
 	Host   string `json:"host"`
 	Target string `json:"target"` // a loopback URL, like the host table's; "" while the app has no web port
-	Cert   string `json:"cert"`   // CertLetsEncrypt or CertImported
+	Cert   string `json:"cert"`   // CertLetsEncrypt, CertImported or CertWildcard
+
+	Wildcard string `json:"wildcard,omitempty"` // with CertWildcard: the parent, Host minus its first label
 }
 
 var (
@@ -143,11 +147,23 @@ func domainRoutes(c DomainsConfig, old map[string]*domainRoute) (map[string]*dom
 		if _, twice := routes[host]; twice {
 			return nil, fmt.Errorf("%w: %s is listed twice", ErrBadDomains, host)
 		}
-		if d.Cert != CertLetsEncrypt && d.Cert != CertImported {
-			return nil, fmt.Errorf("%w: %s: cert is %q, not %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported)
+		parent := ""
+		switch d.Cert {
+		case CertLetsEncrypt, CertImported:
+			if d.Wildcard != "" {
+				return nil, fmt.Errorf("%w: %s: a wildcard goes with cert %s", ErrBadDomains, host, CertWildcard)
+			}
+		case CertWildcard:
+			// *.parent covers one label: app.parent, never a.b.parent nor parent itself
+			if _, parent, _ = strings.Cut(host, "."); parent != NormalizeHost(d.Wildcard) || !hostPattern.MatchString(parent) {
+				return nil, fmt.Errorf("%w: %s is not one label under %q", ErrBadDomains, host, d.Wildcard)
+			}
+		default:
+			return nil, fmt.Errorf("%w: %s: cert is %q, not %s, %s or %s", ErrBadDomains, host, d.Cert, CertLetsEncrypt, CertImported, CertWildcard)
 		}
 
 		r := &domainRoute{Domain: Domain{Host: host, Target: d.Target, Cert: d.Cert}, challenges: map[string]string{}}
+		r.Wildcard = parent
 		if d.Target != "" {
 			target, err := parseHostTarget(d.Target)
 			if err != nil {
@@ -188,6 +204,9 @@ func (g *Management) DomainCertFile(name string) string {
 	d, ok := g.domains[NormalizeHost(name)]
 	if !ok || g.TLSDir == "" {
 		return ""
+	}
+	if d.Cert == CertWildcard {
+		return common.WildcardCertPath(g.TLSDir, d.Wildcard)
 	}
 	return common.DomainCertPath(g.TLSDir, d.Host, d.Cert == CertImported)
 }
