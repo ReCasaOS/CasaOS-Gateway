@@ -29,6 +29,21 @@ const LocalHeader = "X-Casaos-Local"
 
 const acmeChallengePath = "/.well-known/acme-challenge/"
 
+// refusedOutside answers a caller outside the box's network and VPNs of a local-only domain with a plain 403.
+func refusedOutside(w http.ResponseWriter, r *http.Request, domain service.Domain) bool {
+	if !domain.LocalOnly {
+		return false
+	}
+	local, seen := localRequest(r)
+	if local {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "This name answers on the local network of its box and through a VPN only, not from "+seen+
+		". Connect from home or through your VPN to open it.", http.StatusForbidden)
+	return true
+}
+
 // serveDomain serves r when its Host is one of the owner's domains (CasaOS#294) and reports whether it did.
 // Over plain HTTP a domain answers Let's Encrypt's challenges and sends everything else to HTTPS; over HTTPS
 // (or behind a proxy that received HTTPS) it is its app's, and never the dashboard's or the gateway's own
@@ -59,13 +74,8 @@ func (g *GatewayRoute) serveDomain(w http.ResponseWriter, r *http.Request, domai
 		return true
 	}
 
-	if domain.LocalOnly {
-		if local, seen := localRequest(r); !local {
-			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "This name answers on the local network of its box and through a VPN only, not from "+seen+
-				". Connect from home or through your VPN to open it.", http.StatusForbidden)
-			return true
-		}
+	if refusedOutside(w, r, domain) {
+		return true
 	}
 
 	if domain.Dashboard {

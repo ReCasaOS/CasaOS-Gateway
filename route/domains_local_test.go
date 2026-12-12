@@ -226,3 +226,30 @@ func TestAGatewayThatKeepsTheSwitchesSaysSo(t *testing.T) {
 		assert.Assert(t, strings.Contains(w.Body.String(), `"local_only":true`) && strings.Contains(w.Body.String(), `"dashboard":true`), w.Body.String())
 	}
 }
+
+func TestALocalOnlyDomainTheHostTableHoldsTooStaysLocal(t *testing.T) {
+	env := newDomainEnv(t)
+	assert.NilError(t, env.mgmt.SetHost(service.HostRoute{Host: "home.example.com", Target: env.app}))
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
+		{Host: "home.example.com", LocalTarget: env.app, Cert: service.CertLetsEncrypt, LocalOnly: true},
+	}}))
+
+	for _, from := range local {
+		w := env.get(t, "home.example.com", "/a", from, true, nil)
+		assert.Equal(t, w.Body.String(), "app /a", from)
+	}
+	for _, tc := range notLocal {
+		for _, overTLS := range []bool{true, false} {
+			w := env.get(t, "home.example.com", "/a", tc.from, overTLS, tc.header)
+			assert.Equal(t, w.Code, http.StatusForbidden, "%s %v tls=%v", tc.from, tc.header, overTLS)
+			assert.Assert(t, !strings.Contains(w.Body.String(), "app"), w.Body.String())
+		}
+	}
+
+	// a host-table name that is not local-only is served as before
+	assert.NilError(t, env.mgmt.SetDomains(service.DomainsConfig{DashboardPublic: true, Domains: []service.Domain{
+		{Host: "home.example.com", Target: env.app, Cert: service.CertLetsEncrypt},
+	}}))
+	w := env.get(t, "home.example.com", "/a", "203.0.113.5:4000", true, nil)
+	assert.Equal(t, w.Body.String(), "app /a")
+}

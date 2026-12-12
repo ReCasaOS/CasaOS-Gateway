@@ -123,8 +123,14 @@ func (g *GatewayRoute) GetRoute() *http.ServeMux {
 		// the domain and the dashboard's lock come from one list, read once: a list replaced during the request
 		// never judges it by half
 		domain, app, locked, listed := g.management.DomainRoute(r.Host)
-		if listed && g.management.GetHostProxy(r.Host) == nil && g.serveDomain(w, r, domain, app) {
-			return
+		if listed {
+			if g.management.GetHostProxy(r.Host) == nil {
+				if g.serveDomain(w, r, domain, app) {
+					return
+				}
+			} else if refusedOutside(w, r, domain) { // a name the host table holds too stays local-only
+				return
+			}
 		}
 
 		// the gateway's own routes (the certificate and its key) are never handed to an app's host
