@@ -52,7 +52,11 @@ func rewriteRequestSourceIP(r *http.Request) {
 
 	// Note: the X-Forwarded-For depend the correct config from reverse proxy.
 	// otherwise the X-Forwarded-For may be empty.
-	remoteIP := r.RemoteAddr[:strings.LastIndex(r.RemoteAddr, ":")]
+	// SplitHostPort drops the brackets of an IPv6 peer ("[::1]:41000"); a peer it cannot read is no proxy.
+	remoteIP, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		remoteIP = ""
+	}
 	if len(ipList) > 0 && (remoteIP == "127.0.0.1" || remoteIP == "::1") {
 		// to process the request from reverse proxy
 
