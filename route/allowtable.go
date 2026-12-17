@@ -139,8 +139,10 @@ var allowTable = []rule{
 	{"PUT", "/v1/folder/name", files},         // a folder renamed
 	{"GET", "/v2/casaos/file/upload", files},  // the dashboard's uploader: a chunk, asked about
 	{"POST", "/v2/casaos/file/upload", files}, // the dashboard's uploader: a chunk
-	{"POST", "/v1/batch/task", files},         // a copy or a move
-	{"DELETE", "/v1/batch", files},            // a deletion, or a move to the trash
+	// an upload cancelled: its temporary file is removed
+	{"DELETE", "/v2/casaos/file/upload", files},
+	{"POST", "/v1/batch/task", files}, // a copy or a move
+	{"DELETE", "/v1/batch", files},    // a deletion, or a move to the trash
 }
 
 func matches(pattern, p string) bool {

@@ -187,5 +187,6 @@ POST /v1/folder files
 PUT /v1/folder/name files
 GET /v2/casaos/file/upload files
 POST /v2/casaos/file/upload files
+DELETE /v2/casaos/file/upload files
 POST /v1/batch/task files
 DELETE /v1/batch files

@@ -322,6 +322,7 @@ POST /v2/app_management/web/sync/appstore
 GET /v2/casaos/file/test
 GET /v2/casaos/file/upload
 POST /v2/casaos/file/upload
+DELETE /v2/casaos/file/upload
 GET /v2/casaos/health/logs
 GET /v2/casaos/health/ports
 GET /v2/casaos/health/services
