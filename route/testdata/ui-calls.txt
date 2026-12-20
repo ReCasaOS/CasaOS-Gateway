@@ -149,7 +149,7 @@ GET /v1/fleet module:fleet
 #     /images/downloads (addresses fetched from the network), /storage?path= (any folder of the
 #     box), /host/usb. The VM page shows a user the list, without the detail pane.
 #   backups: /backup/destinations/{name}/restic/password and /restic, /backup/destinations/{name}/runs
-#     and the browse and files of a run (the files of the apps), /backup/exclusions,
+#     and the browse and files of a run (the files of the apps), /backup/exclusions, /backup/stop-with,
 #     /backup/verifications, /backup/signin*. The Backups dialog is the owner's.
 #   fleet: /v1/fleet/boxes/{id}/relay/* (every box's own routes, through the tunnel),
 #     /v1/fleet/backups, /v1/fleet/remote, /v1/fleet/tunnel's other side. The Fleet card and page
