@@ -387,7 +387,7 @@ func TestNoTokenOnPublicRoutesPasses(t *testing.T) {
 			{"GET", "/v1/users/status"}, {"POST", "/v1/users/login"}, {"POST", "/v1/users/2fa/verify"},
 			{"POST", "/v1/users/refresh"}, {"POST", "/v1/users/register"}, {"GET", "/v1/users/image?path=/var/lib/casaos/1/avatar.png"},
 			{"GET", "/v1/fleet/tunnel"}, {"GET", "/v1/recover/GoogleDrive/state/?code=x"}, {"POST", "/v2/app_management/git/blog/webhook"},
-			{"GET", "/v1/sys/version/current"},
+			{"GET", "/v1/sys/version/current"}, {"POST", "/v1/sys/network/ipv4/trial/status"}, {"POST", "/v1/sys/network/ipv4/trial/keep"},
 		} {
 			assert.Equal(t, env.call(t, row.method, row.path, h), 200, row.method+" "+row.path)
 		}
