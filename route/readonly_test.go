@@ -243,6 +243,13 @@ var userTable = []struct {
 	{"GET", "/v1/fleet/boxes/b1/relay/v1/sys/utilization", 403},
 	{"GET", "/v1/fleet/boxes", 403},
 	{"GET", "/v1/fleet/tunnel", 200}, // public: a member box proves itself with its own code
+	// the IP address of a card: the owner's, but for the confirm page at the new address
+	{"GET", "/v1/sys/network/ipv4", 403},
+	{"POST", "/v1/sys/network/ipv4/eth0/apply", 403},
+	{"POST", "/v1/sys/network/ipv4/revert", 403},
+	{"GET", "/v1/sys/network/ipv4/last", 403},
+	{"POST", "/v1/sys/network/ipv4/trial/status", 200},
+	{"POST", "/v1/sys/network/ipv4/trial/keep", 200},
 }
 
 func TestUserTable(t *testing.T) {
