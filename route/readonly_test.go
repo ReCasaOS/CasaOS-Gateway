@@ -243,6 +243,13 @@ var userTable = []struct {
 	{"GET", "/v1/fleet/boxes/b1/relay/v1/sys/utilization", 403},
 	{"GET", "/v1/fleet/boxes", 403},
 	{"GET", "/v1/fleet/tunnel", 200}, // public: a member box proves itself with its own code
+	// the IP address of a card: the owner's, but for the confirm page at the new address
+	{"GET", "/v1/sys/network/ipv4", 403},
+	{"POST", "/v1/sys/network/ipv4/eth0/apply", 403},
+	{"POST", "/v1/sys/network/ipv4/revert", 403},
+	{"GET", "/v1/sys/network/ipv4/last", 403},
+	{"POST", "/v1/sys/network/ipv4/trial/status", 200},
+	{"POST", "/v1/sys/network/ipv4/trial/keep", 200},
 }
 
 func TestUserTable(t *testing.T) {
@@ -380,7 +387,7 @@ func TestNoTokenOnPublicRoutesPasses(t *testing.T) {
 			{"GET", "/v1/users/status"}, {"POST", "/v1/users/login"}, {"POST", "/v1/users/2fa/verify"},
 			{"POST", "/v1/users/refresh"}, {"POST", "/v1/users/register"}, {"GET", "/v1/users/image?path=/var/lib/casaos/1/avatar.png"},
 			{"GET", "/v1/fleet/tunnel"}, {"GET", "/v1/recover/GoogleDrive/state/?code=x"}, {"POST", "/v2/app_management/git/blog/webhook"},
-			{"GET", "/v1/sys/version/current"},
+			{"GET", "/v1/sys/version/current"}, {"POST", "/v1/sys/network/ipv4/trial/status"}, {"POST", "/v1/sys/network/ipv4/trial/keep"},
 		} {
 			assert.Equal(t, env.call(t, row.method, row.path, h), 200, row.method+" "+row.path)
 		}

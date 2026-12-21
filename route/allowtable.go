@@ -36,21 +36,23 @@ type rule struct {
 // testdata/routes.txt the routes the services register; the tests hold the table to both.
 var allowTable = []rule{
 	// signing in, before there is a session
-	{"GET", "/v1/users/status", public},                  // the login page: initialised or not, which login page
-	{"POST", "/v1/users/login", public},                  // signing in
-	{"POST", "/v1/users/2fa/verify", public},             // the second step of signing in
-	{"POST", "/v1/users/passkeys/login/begin", public},   // signing in with a passkey, before there is a session
-	{"POST", "/v1/users/passkeys/login/finish", public},  // signing in with a passkey, before there is a session
-	{"POST", "/v1/users/recovery/login", public},         // signing in with a recovery code, for an account with no password
-	{"POST", "/v1/users/refresh", public},                // a new access token for a refresh token, sent with the expired one
-	{"POST", "/v1/users/register", public},               // the first account, with the key of the first start
-	{"GET", "/v1/users/image", public},                   // the login page's avatar and wallpaper, from the account folders
-	{"GET", "/v1/sys/version/current", public},           // the core's version as text: scripts wait on it to see the core up
-	{"GET", "/v1/fleet/tunnel", public},                  // a member box's tunnel, which proves itself with its own code
-	{"GET", "/v1/recover/*/*", public},                   // the browser's way back from a cloud sign-in (type/state), checked against the box's state
-	{"POST", "/v2/app_management/git/*/webhook", public}, // a git forge's delivery, which proves itself with the app's secret
-	{"POST", "/v2/mcp/server", public},                   // the MCP endpoint, which checks its own token
-	{"GET", "/v2/mcp/summary", public},                   // the dashboards' summary, which checks its own token
+	{"GET", "/v1/users/status", public},                   // the login page: initialised or not, which login page
+	{"POST", "/v1/users/login", public},                   // signing in
+	{"POST", "/v1/users/2fa/verify", public},              // the second step of signing in
+	{"POST", "/v1/users/passkeys/login/begin", public},    // signing in with a passkey, before there is a session
+	{"POST", "/v1/users/passkeys/login/finish", public},   // signing in with a passkey, before there is a session
+	{"POST", "/v1/users/recovery/login", public},          // signing in with a recovery code, for an account with no password
+	{"POST", "/v1/users/refresh", public},                 // a new access token for a refresh token, sent with the expired one
+	{"POST", "/v1/users/register", public},                // the first account, with the key of the first start
+	{"GET", "/v1/users/image", public},                    // the login page's avatar and wallpaper, from the account folders
+	{"GET", "/v1/sys/version/current", public},            // the core's version as text: scripts wait on it to see the core up
+	{"GET", "/v1/fleet/tunnel", public},                   // a member box's tunnel, which proves itself with its own code
+	{"GET", "/v1/recover/*/*", public},                    // the browser's way back from a cloud sign-in (type/state), checked against the box's state
+	{"POST", "/v2/app_management/git/*/webhook", public},  // a git forge's delivery, which proves itself with the app's secret
+	{"POST", "/v2/mcp/server", public},                    // the MCP endpoint, which checks its own token
+	{"GET", "/v2/mcp/summary", public},                    // the dashboards' summary, which checks its own token
+	{"POST", "/v1/sys/network/ipv4/trial/status", public}, // the confirm page at a card's new IP address: no session there, the trial's code is the proof
+	{"POST", "/v1/sys/network/ipv4/trial/keep", public},   // and its one button, which keeps the new address
 
 	// the account itself
 	{"GET", "/v1/users/current", base},
