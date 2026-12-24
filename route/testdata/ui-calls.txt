@@ -63,6 +63,8 @@ GET /v1/users/current/custom/app_launch base
 POST /v1/users/current/custom/app_launch base
 GET /v1/users/current/custom/network_interface base
 POST /v1/users/current/custom/network_interface base
+GET /v1/users/current/custom/shown_devices base
+POST /v1/users/current/custom/shown_devices base
 
 # the apps (Apps/AppSection.vue, Apps/ContainerDetailPanel.vue, settings/AppLaunchModal.vue)
 GET /v2/app_management/web/appgrid base
@@ -137,7 +139,7 @@ GET /v1/fleet module:fleet
 #   an update): it reads the release feed from the network when its cache is cold. The wallpaper
 #   upload must not wait for it in a user session.
 # What the modules keep for the owner, even with the right (the module rows open reads only):
-#   system: /v1/sys/version*, /v1/sys/telemetry, /v1/sys/autoupdate, /v1/sys/packages*, /v1/sys/hardware
+#   system: POST /v1/sys/update/check (the owner's, like /v1/sys/update), /v1/sys/version*, /v1/sys/telemetry, /v1/sys/autoupdate, /v1/sys/packages*, /v1/sys/hardware
 #     and /v1/sys/os (no user's screen reads them), the OS readiness and upgrade reports (they run apt
 #     and read the network), /v1/sys/logs, /v1/sys/wsssh,
 #     the notices; GET /v2/app_management/images/dangling (widgets/Disks.vue): it only feeds the
@@ -149,7 +151,7 @@ GET /v1/fleet module:fleet
 #     /images/downloads (addresses fetched from the network), /storage?path= (any folder of the
 #     box), /host/usb. The VM page shows a user the list, without the detail pane.
 #   backups: /backup/destinations/{name}/restic/password and /restic, /backup/destinations/{name}/runs
-#     and the browse and files of a run (the files of the apps), /backup/exclusions, /backup/stop-with,
+#     and the browse and files of a run (the files of the apps), /backup/exclusions, /backup/extra-paths, /backup/files (and /restored), /backup/stop-with,
 #     /backup/verifications, /backup/signin*. The Backups dialog is the owner's.
 #   fleet: /v1/fleet/boxes/{id}/relay/* (every box's own routes, through the tunnel),
 #     /v1/fleet/backups, /v1/fleet/remote, /v1/fleet/tunnel's other side. The Fleet card and page
@@ -178,6 +180,7 @@ GET /v1/folder/count files
 GET /v1/file files
 GET /v3/file files
 GET /v1/file/content files
+GET /v1/file/checksum files
 GET /v1/batch files
 GET /v1/image files
 POST /v1/file files
