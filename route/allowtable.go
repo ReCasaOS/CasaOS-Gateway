@@ -132,6 +132,7 @@ var allowTable = []rule{
 	{"GET", "/v1/file", files},                // one file, downloaded
 	{"GET", "/v3/file", files},                // one file, downloaded (token in the query)
 	{"GET", "/v1/file/content", files},        // a text file, read
+	{"GET", "/v1/file/checksum", files},       // a file's SHA-256; the core confines the path as for the download
 	{"GET", "/v1/batch", files},               // files and folders, downloaded as one archive
 	{"GET", "/v1/image", files},               // a thumbnail
 	{"POST", "/v1/file", files},               // a new file
