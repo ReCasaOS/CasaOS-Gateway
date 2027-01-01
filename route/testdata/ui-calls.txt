@@ -179,6 +179,7 @@ GET /v1/folder/size files
 GET /v1/folder/count files
 GET /v1/file files
 GET /v3/file files
+GET /v3/file/playback files
 GET /v1/file/content files
 GET /v1/file/checksum files
 GET /v1/batch files
